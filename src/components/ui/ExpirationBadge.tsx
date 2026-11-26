@@ -1,0 +1,1 @@
+export { ExpirationBadge } from '../ExpirationBadge';

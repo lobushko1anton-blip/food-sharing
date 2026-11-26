@@ -1,0 +1,54 @@
+# Dependencies and generated output
+node_modules/
+dist/
+dist-ssr/
+coverage/
+test-results/
+playwright-report/
+.vite/
+.vitest/
+.cache/
+*.tsbuildinfo
+
+# Local environment settings
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+!.env.*.example
+!.env.*.sample
+!.env.*.template
+.envrc
+*.local
+*.local.json
+
+# Logs and temporary files
+*.log
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Local data, database files and exports
+/local-data/
+/backups/
+/dumps/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.dump
+dump.sql
+backup.sql
+*.sql.gz
+*.dump.sql
+*.bak
+*.[Ll]ocal[Ss]torage.json
+[Ll]ocal[Ss]torage*.json
+[Ll]ocal-[Ss]torage*.json
