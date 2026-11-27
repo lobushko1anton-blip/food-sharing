@@ -1,18 +1,17 @@
-import { useMemo, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Camera, ImagePlus, Trash2, Star } from 'lucide-react';
+import { ArrowLeft, Camera } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { DISHES_STORAGE_KEY, dishService, getDishImages, getDishInputErrors, hasDraftContent } from '../services/dishService';
 import { moderationService } from '../services/moderationService';
 import type { DishInput } from '../types/dish';
 import { LocationField } from '../components/map/LocationField';
+import { DishPhotoSection } from '../components/dishes/DishPhotoSection';
 import { DishPublicCode } from '../components/dishes/DishPublicCode';
 import { useDishPickup } from '../hooks/useDishPickup';
 import { isProfileLocation } from '../utils/profile';
 
 const CATEGORIES = ['Перші страви', 'Основні страви', 'Салати', 'Випічка', 'Десерти', 'Напої', 'Інше'];
-const MAX_PHOTOS = 5;
-const MAX_FILE_BYTES = 1_000_000;
 
 type FieldName = keyof Pick<DishInput, 'title' | 'description' | 'category' | 'ingredients' | 'portionsAvailable' | 'price' | 'location' | 'expiresAt'> | 'imageUrls';
 type FieldErrors = Partial<Record<FieldName, string>>;
@@ -24,49 +23,6 @@ const toLocalDateTimeInput = (iso: string): string => {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 };
-
-/** Зменшуємо фотографії перед LocalStorage: п'ять оригіналів по 1 МБ переповнюють квоту браузера. */
-const readPhoto = (file: File): Promise<string> => new Promise((resolve, reject) => {
-  const reader = new FileReader();
-  reader.onerror = () => reject(Error('read'));
-  reader.onload = () => {
-    if (typeof reader.result !== 'string') { reject(Error('read')); return; }
-    const img = new Image();
-    img.onerror = () => reject(Error('image'));
-    img.onload = () => {
-      try {
-        const canvas = document.createElement('canvas');
-        const maxDimension = 1280;
-        const factor = Math.min(1, maxDimension / Math.max(img.naturalWidth, img.naturalHeight));
-        canvas.width = Math.max(1, Math.round(img.naturalWidth * factor));
-        canvas.height = Math.max(1, Math.round(img.naturalHeight * factor));
-        const ctx = canvas.getContext('2d');
-        if (!ctx) throw Error('canvas');
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        let result = '';
-        for (let attempt = 0; attempt < 10; attempt++) {
-          result = canvas.toDataURL('image/jpeg', Math.max(0.48, 0.83 - attempt * 0.055));
-          if (result.length <= 400_000) break;
-          const before = document.createElement('canvas');
-          before.width = canvas.width;
-          before.height = canvas.height;
-          const original = before.getContext('2d');
-          if (!original) break;
-          original.drawImage(canvas, 0, 0);
-          canvas.width = Math.max(1, Math.round(canvas.width * 0.84));
-          canvas.height = Math.max(1, Math.round(canvas.height * 0.84));
-          ctx.drawImage(before, 0, 0, canvas.width, canvas.height);
-        }
-        if (!result || result.length > 400_000) throw Error('large');
-        resolve(result);
-      } catch { reject(Error('compress')); }
-    };
-    img.src = reader.result;
-  };
-  reader.readAsDataURL(file);
-});
 
 function FieldError({ children, id }: { children?: string; id: string }) {
   return children ? <p id={`${id}-error`} role="alert" className="mt-1.5 text-xs text-[#d42323] dark:text-[#ff9292]">{children}</p> : null;
@@ -98,12 +54,10 @@ function DishForm({ id }: { id?: string }) {
   const pickup = useDishPickup(existingDish, offeredLocation);
   const [expiresAt, setExpiresAt] = useState(toLocalDateTimeInput(existingDish?.expiresAt ?? ''));
   const [photos, setPhotos] = useState<string[]>(() => existingDish ? getDishImages(existingDish) : []);
-  const [photoLink, setPhotoLink] = useState('');
   const [errors, setErrors] = useState<FieldErrors>({});
   const [generalError, setGeneralError] = useState('');
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [isDragging, setIsDragging] = useState(false);
 
   if (!user) return null;
   if (isEdit && (!existingDish || existingDish.ownerId !== user.id)) {
@@ -113,6 +67,11 @@ function DishForm({ id }: { id?: string }) {
   const clearField = (field: FieldName) => {
     setErrors(current => { if (!current[field]) return current; const next = { ...current }; delete next[field]; return next; });
     setGeneralError('');
+  };
+
+  const changePhotoError = (message?: string) => {
+    if (message) setErrors(current => ({ ...current, imageUrls: message }));
+    else clearField('imageUrls');
   };
 
   const payload = (): DishInput => ({
@@ -164,50 +123,6 @@ function DishForm({ id }: { id?: string }) {
     }
   };
 
-  const processFiles = async (files: File[]) => {
-    if (!files.length || busy) return;
-    if (files.length + photos.length > MAX_PHOTOS) {
-      setErrors(current => ({ ...current, imageUrls: 'Можна додати не більше 5 фотографій.' })); return;
-    }
-    if (files.some(file => !['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > MAX_FILE_BYTES)) {
-      setErrors(current => ({ ...current, imageUrls: 'Оберіть JPG, PNG або WebP розміром до 1 МБ кожен.' })); return;
-    }
-    setBusy(true);
-    try {
-      const data = await Promise.all(files.map(readPhoto));
-      setPhotos(current => [...current, ...data].slice(0, MAX_PHOTOS));
-      clearField('imageUrls');
-    } catch {
-      setErrors(current => ({ ...current, imageUrls: 'Не вдалося прочитати фотографії.' }));
-    } finally { setBusy(false); }
-  };
-
-  const addFiles = (event: ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(event.target.files ?? []);
-    event.target.value = ''; // дозволяє повторно вибрати той самий файл
-    void processFiles(files);
-  };
-  const onPhotoDrop = (event: DragEvent<HTMLLabelElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-    setIsDragging(false);
-    if (photos.length >= MAX_PHOTOS || busy) return;
-    void processFiles(Array.from(event.dataTransfer.files));
-  };
-
-  const addLink = () => {
-    if (photos.length >= MAX_PHOTOS) { setErrors(current => ({ ...current, imageUrls: 'Можна додати не більше 5 фотографій.' })); return; }
-    try {
-      const url = new URL(photoLink.trim());
-      if (!['http:', 'https:'].includes(url.protocol)) throw Error('protocol');
-      setPhotos(current => [...current, photoLink.trim()]);
-      setPhotoLink('');
-      clearField('imageUrls');
-    } catch { setErrors(current => ({ ...current, imageUrls: 'Вкажіть коректне посилання http:// або https://.' })); }
-  };
-
-  const removePhoto = (index: number) => setPhotos(current => current.filter((_, i) => i !== index));
-  const setCover = (index: number) => setPhotos(current => [current[index], ...current.filter((_, i) => i !== index)]);
   const isInvalid = (field: FieldName) => Boolean(errors[field]);
   const fieldProps = (field: FieldName) => ({ id: field, 'aria-invalid': isInvalid(field), 'aria-describedby': isInvalid(field) ? `${field}-error` : undefined });
 
@@ -229,15 +144,8 @@ function DishForm({ id }: { id?: string }) {
         </div>
         <div><label htmlFor="description" className="mb-2 block text-sm font-bold">Короткий опис *</label><textarea {...fieldProps('description')} className={inputClasses(errors.description)} rows={3} value={description} onChange={e => {setDescription(e.target.value); clearField('description');}} placeholder="Розкажіть про страву, приготування та особливості..."/><FieldError id="description">{errors.description}</FieldError></div>
 
-        <div className="space-y-3"><div className="flex items-center justify-between gap-2"><h3 className="text-lg font-semibold">Фотографії страви</h3><span className="page-subtitle text-xs">{photos.length} / {MAX_PHOTOS}</span></div>
-          <label htmlFor="imageUrls" onDragEnter={event => {event.preventDefault(); if (!busy) setIsDragging(true);}} onDragOver={event => {event.preventDefault();event.dataTransfer.dropEffect = photos.length >= MAX_PHOTOS ? 'none' : 'copy';}} onDragLeave={event => {event.preventDefault(); if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setIsDragging(false);}} onDrop={onPhotoDrop} className={`flex min-h-[126px] cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed p-4 text-center transition-colors ${isDragging ? 'border-brand-600 bg-brand-50 ring-2 ring-brand-500 dark:bg-brand-700/25' : 'hover:bg-white/50 dark:hover:bg-slate-700'} ${errors.imageUrls ? 'border-2 border-[#d42323]' : 'border-brand-700/70'}`}>
-            <ImagePlus size={25} className="text-brand-700 dark:text-brand-400"/><span className="text-sm font-semibold">{busy ? 'Завантаження...' : isDragging ? 'Відпустіть фото, щоб додати' : 'Додайте фото готової страви'}</span><span className="page-subtitle text-xs">Натисніть або перетягніть файли сюди · JPG, PNG, WebP · до 5 фото по 1 МБ</span>
-            <input id="imageUrls" aria-invalid={isInvalid('imageUrls')} aria-describedby={isInvalid('imageUrls') ? 'imageUrls-error' : undefined} type="file" multiple accept="image/jpeg,image/png,image/webp" disabled={photos.length >= MAX_PHOTOS || busy} onChange={addFiles} className="sr-only"/>
-          </label><FieldError id="imageUrls">{errors.imageUrls}</FieldError>
-          <div className="flex flex-col gap-2 sm:flex-row"><input className={inputClasses()} type="url" aria-label="Посилання на фотографію" value={photoLink} onChange={e => setPhotoLink(e.target.value)} placeholder="https://… (необов’язково)"/><button type="button" onClick={addLink} disabled={!photoLink.trim() || photos.length >= MAX_PHOTOS} className="shrink-0 rounded-xl border border-brand-700 px-4 py-2 text-sm font-semibold text-brand-700 disabled:opacity-40 dark:text-brand-400">Додати за посиланням</button></div>
-          <p className="page-subtitle text-xs">Головне фото буде показано в каталозі. Файли автоматично стискаються для збереження у браузері; поле посилання не замінює вже додані фото.</p>
-          {photos.length > 0 && <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">{photos.map((url, index) => <div key={`${index}-${url.slice(0,50)}`} className="overflow-hidden rounded-xl border border-brand-700/40 bg-white dark:bg-[#1d2b3b]"><div className="relative aspect-[5/3] bg-blush"><img src={url} alt={`Фотографія ${index + 1}`} className="h-full w-full object-cover"/><span className="absolute left-2 top-2 rounded bg-white/90 px-2 py-1 text-[11px] text-[#19273b]">{index === 0 ? 'Головне фото' : `Фото ${index+1}`}</span></div><div className="flex justify-between gap-2 px-2 py-2"><button type="button" disabled={index === 0} onClick={() => setCover(index)} className="flex items-center gap-1 text-xs text-brand-700 disabled:opacity-40 dark:text-brand-400"><Star size={12}/>Головне</button><button type="button" onClick={() => removePhoto(index)} className="flex items-center gap-1 text-xs text-[#d42323] dark:text-red-300"><Trash2 size={12}/>Прибрати</button></div></div>)}</div>}
-        </div>
+        <DishPhotoSection photos={photos} onPhotosChange={setPhotos} busy={busy} onBusyChange={setBusy}
+          error={errors.imageUrls} onErrorChange={changePhotoError} inputClassName={inputClasses()}/>
         <h2 className="text-lg font-semibold">Склад та безпека</h2>
         <div><label htmlFor="ingredients" className="mb-2 block text-sm font-bold">Інгредієнти *</label><input {...fieldProps('ingredients')} className={inputClasses(errors.ingredients)} value={ingredientsText} onChange={e => {setIngredientsText(e.target.value); clearField('ingredients');}} placeholder="Буряк, картопля, морква, м’ясо..."/><FieldError id="ingredients">{errors.ingredients}</FieldError></div>
         <div><label htmlFor="allergens" className="mb-2 block text-sm font-bold">Алергени</label><input id="allergens" className={inputClasses()} value={allergensText} onChange={e => setAllergensText(e.target.value)} placeholder="Наприклад, глютен, молоко..."/></div>
