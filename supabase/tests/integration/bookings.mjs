@@ -3,6 +3,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
+import { deleteMessagingFixtures } from './fixture-cleanup.mjs';
 
 const origin = 'http://127.0.0.1:54321';
 const key = process.env.FOOD_SHARING_LOCAL_PUBLISHABLE_KEY;
@@ -288,6 +289,7 @@ try {
   assert.equal(sql(`select count(*) from storage.objects where bucket_id = 'dish-photos'
     and split_part(name, '/', 1) in (select id::text from auth.users where id in (${fixtureUsers}));`), '0');
   sql(`begin;
+    ${deleteMessagingFixtures(fixtureDishes)}
     delete from public.bookings where dish_id in (${fixtureDishes});
     delete from public.dish_photos where dish_id in (${fixtureDishes});
     delete from public.dishes where id in (${fixtureDishes});

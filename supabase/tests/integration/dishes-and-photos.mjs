@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { deleteMessagingFixtures } from './fixture-cleanup.mjs';
 
 const origin = 'http://127.0.0.1:54321';
 const key = process.env.FOOD_SHARING_LOCAL_PUBLISHABLE_KEY;
@@ -215,6 +216,7 @@ try {
         and split_part(name, '/', 1) in (select id::text from auth.users where email in (${emailList}))
       ) then raise exception 'Fixture Storage objects were not removed'; end if;
     end; $cleanup$;
+    ${deleteMessagingFixtures(`select id from public.dishes where owner_id in (${fixtureOwners})`)}
     delete from public.dish_photos where dish_id in (select id from public.dishes where owner_id in (${fixtureOwners}));
     delete from public.dishes where owner_id in (${fixtureOwners});
     delete from auth.users where email in (${emailList});
