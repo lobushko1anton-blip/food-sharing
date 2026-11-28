@@ -70,13 +70,17 @@ try {
       email: emails[index], password, options: { data: { name: 'Dish Service Test', role } },
     });
     assert.ok(data.session && !error, `Local Auth did not issue a session (${error?.code ?? 'email confirmation'})`);
-    return createSupabaseDishService(() => client);
+    return client;
   }
 
-  owner = await signUp(0, 'cook');
-  const other = await signUp(1, 'cook');
-  const buyer = await signUp(2, 'buyer');
-  const moderator = await signUp(3, 'buyer');
+  const ownerClient = await signUp(0, 'cook');
+  const otherClient = await signUp(1, 'cook');
+  const buyerClient = await signUp(2, 'buyer');
+  const moderatorClient = await signUp(3, 'buyer');
+  owner = createSupabaseDishService(() => ownerClient);
+  const other = createSupabaseDishService(() => otherClient);
+  const buyer = createSupabaseDishService(() => buyerClient);
+  const moderator = createSupabaseDishService(() => moderatorClient);
   // Only the disposable local moderator fixture needs trusted provisioning.
   sql(`update private.user_roles set role = 'moderator'
        where user_id = (select id from auth.users where email = '${emails[3]}');`);
@@ -148,11 +152,21 @@ try {
     assert.equal(await buyer.getById(draft.id), null);
   });
   await check('Moderator can reject with a reason and approve a corrected submission', async () => {
-    const rejected = await moderator.setStatus(draft.id, 'reject', 'Оновіть опис');
-    assert.equal(rejected.moderationReason, 'Оновіть опис');
+    async function decide(action, rejection_reason) {
+      const submission = await moderatorClient.from('dishes').select('moderation_submission_id').eq('id', draft.id).single();
+      assert.ifError(submission.error);
+      const result = await moderatorClient.rpc('write_dish', {
+        action, dish_id: draft.id, rejection_reason,
+        details: { submission_id: submission.data.moderation_submission_id, request_id: randomUUID() },
+      }).single();
+      assert.ifError(result.error);
+      return result.data;
+    }
+    const rejected = await decide('reject', 'Оновіть опис');
+    assert.equal(rejected.moderation_reason, 'Оновіть опис');
     assert.equal((await owner.saveDraft(draft.id, { description: 'Updated' })).status, 'draft');
     await owner.setStatus(draft.id, 'submit');
-    assert.equal((await moderator.setStatus(draft.id, 'approve')).status, 'published');
+    assert.equal((await decide('approve')).status, 'published');
   });
   await check('Guest can read published catalog, dish and private-bucket photo through RLS', async () => {
     assert.ok((await guest.listCatalog()).some(item => item.id === draft.id && item.photos[0]?.id === photo.id));

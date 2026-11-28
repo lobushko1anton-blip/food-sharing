@@ -141,11 +141,17 @@ try {
   const guestClient = localClient().client;
   const guest = createSupabaseBookingService(() => guestClient);
   sellerDishes = createSupabaseDishService(() => sellerAuth.client);
-  const moderatorDishes = createSupabaseDishService(() => moderatorAuth.client);
   const main = seedDish('history', sellerAuth.id, 4, 'draft');
   const photo = await sellerDishes.uploadPhoto(main, 0, new Blob([png], { type: 'image/png' }));
   await sellerDishes.setStatus(main, 'submit');
-  await moderatorDishes.setStatus(main, 'approve');
+  const submission = await moderatorAuth.client.from('dishes').select('moderation_submission_id').eq('id', main).single();
+  assert.ifError(submission.error);
+  const approval = await moderatorAuth.client.rpc('write_dish', {
+    action: 'approve', dish_id: main,
+    details: { submission_id: submission.data.moderation_submission_id, request_id: randomUUID() },
+  }).single();
+  assert.ifError(approval.error);
+  assert.equal(approval.data.status, 'published');
 
   const pickupAt = new Date(Date.now() + 3600_000).toISOString();
   const request = await buyer.prepareBooking({ dishId: main, portions: 2, pickupAt, comment: '  До зустрічі  ' });

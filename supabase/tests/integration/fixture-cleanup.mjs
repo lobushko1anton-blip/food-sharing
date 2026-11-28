@@ -8,5 +8,9 @@ export function deleteMessagingFixtures(fixtureDishes) {
       );
       delete from public.conversations where dish_id in (${fixtureDishes});
     end if;
+    if to_regclass('public.reviews') is not null then
+      delete from public.reviews where dish_id in (${fixtureDishes});
+      delete from public.moderation_decisions where dish_id in (${fixtureDishes});
+    end if;
   end; $cleanup_messaging$;`;
 }

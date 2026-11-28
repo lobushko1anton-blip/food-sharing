@@ -175,8 +175,12 @@ select pg_temp.assert_comms(36, (public.open_conversation(p_booking_id => :'book
 select pg_temp.assert_comms(37, pg_temp.comms_sqlstate('select public.refresh_expiration_notifications()') = '42501',
   'Buyer cannot generate owner expiration warnings');
 set local request.jwt.claims = '{"sub":"7bdab540-6b5d-4927-9703-6392739e1104","role":"authenticated"}';
-select (public.write_dish('reject', 'comms-sql-reject', rejection_reason => 'Needs changes')).id as rejected_dish \gset
-select (public.write_dish('approve', 'comms-sql-approve')).id as approved_dish \gset
+select (public.write_dish('reject', 'comms-sql-reject', jsonb_build_object(
+  'submission_id', moderation_submission_id, 'request_id', gen_random_uuid()
+), 'Needs changes')).id as rejected_dish from public.dishes where id = 'comms-sql-reject' \gset
+select (public.write_dish('approve', 'comms-sql-approve', jsonb_build_object(
+  'submission_id', moderation_submission_id, 'request_id', gen_random_uuid()
+))).id as approved_dish from public.dishes where id = 'comms-sql-approve' \gset
 set local request.jwt.claims = '{"sub":"7bdab540-6b5d-4927-9703-6392739e1103","role":"authenticated"}';
 select pg_temp.assert_comms(38, (select count(*) = 2 from public.notifications where kind in ('dish_approved','dish_rejected')),
   'Actual moderation decisions notify the listing owner');

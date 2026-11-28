@@ -78,13 +78,18 @@ select pg_temp.assert_dish(24, (public.write_dish('submit', :'dish_id')).status 
 select pg_temp.assert_dish(25, pg_temp.dish_sqlstate(format('select public.write_dish_photo(%L, %L, %L)', 'remove', :'dish_id', :'photo_id')) = '42501', 'Submitted photos cannot be edited');
 set local request.jwt.claims = '{"sub":"ad0ac241-1142-42c5-9703-756c3de0c104","role":"authenticated"}';
 select pg_temp.assert_dish(26, exists (select from public.dishes where id = :'dish_id' and status = 'pending') and exists (select from public.dish_photos where id = :'photo_id'), 'Moderator can inspect submission and its photos');
-select pg_temp.assert_dish(27, pg_temp.dish_sqlstate(format('select public.write_dish(%L, %L)', 'reject', :'dish_id')) = '23514', 'Moderator must supply a rejection reason');
-select pg_temp.assert_dish(28, (public.write_dish('reject', :'dish_id', rejection_reason => 'Needs changes')).moderation_reason = 'Needs changes', 'Moderator can reject and record a reason');
+select jsonb_build_object('submission_id', moderation_submission_id, 'request_id', gen_random_uuid()) as rejection
+  from public.dishes where id = :'dish_id' \gset
+select pg_temp.assert_dish(27, pg_temp.dish_sqlstate(format('select public.write_dish(%L, %L, %L)', 'reject', :'dish_id', :'rejection')) = '23514', 'Moderator must supply a rejection reason');
+select pg_temp.assert_dish(28, (public.write_dish('reject', :'dish_id', :'rejection', 'Needs changes')).moderation_reason = 'Needs changes', 'Moderator can reject and record a reason');
 set local request.jwt.claims = '{"sub":"ad0ac241-1142-42c5-9703-756c3de0c101","role":"authenticated"}';
 select pg_temp.assert_dish(29, (public.write_dish('save', :'dish_id')).status = 'draft', 'Rejected content can be reopened and reviewed again');
 select (public.write_dish('submit', :'dish_id')).id as submitted \gset
 set local request.jwt.claims = '{"sub":"ad0ac241-1142-42c5-9703-756c3de0c104","role":"authenticated"}';
-select pg_temp.assert_dish(30, (public.write_dish('approve', :'dish_id')).status = 'published', 'Moderator approves a pending submission');
+select pg_temp.assert_dish(30, (public.write_dish('approve', :'dish_id', (
+  select jsonb_build_object('submission_id', moderation_submission_id, 'request_id', gen_random_uuid())
+  from public.dishes where id = :'dish_id'
+))).status = 'published', 'Moderator approves a pending submission');
 
 reset role;
 set local request.jwt.claims = '{}';

@@ -168,7 +168,9 @@ try {
   check(modPhoto.ok, 'Moderator can read a submitted photo', modPhoto);
   const buyerPending = await table('dishes', id, buyer);
   check(buyerPending.ok && buyerPending.data.length === 0, 'Buyer cannot read a pending dish', buyerPending);
-  const approved = await writeDish(moderator, 'approve', id);
+  const approved = await writeDish(moderator, 'approve', id, {
+    submission_id: pending.data.moderation_submission_id, request_id: randomUUID(),
+  });
   check(approved.ok && approved.data.status === 'published', 'Moderator approves the submission', approved);
   const publicDish = await table('catalog_dishes', id);
   check(publicDish.ok && publicDish.data[0]?.id === id, 'Anon can read the published dish', publicDish);

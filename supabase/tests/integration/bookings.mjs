@@ -153,8 +153,12 @@ try {
   assert.ok((await rpc('write_dish_photo', seller.token, {
     action: 'confirm', dish_id: retry, photo_id: cover.id,
   })).ok);
-  assert.ok((await rpc('write_dish', seller.token, { action: 'submit', dish_id: retry })).ok);
-  assert.ok((await rpc('write_dish', moderator.token, { action: 'approve', dish_id: retry })).ok);
+  const submission = await rpc('write_dish', seller.token, { action: 'submit', dish_id: retry });
+  assert.ok(submission.ok);
+  assert.ok((await rpc('write_dish', moderator.token, {
+    action: 'approve', dish_id: retry,
+    details: { submission_id: submission.data.moderation_submission_id, request_id: randomUUID() },
+  })).ok);
   const hidden = seedDish('hidden', seller.id, 1, 'paused');
   const expired = seedDish('expired', seller.id, 1, 'published', '-1 hour');
   const archived = seedDish('archived', seller.id, 1, 'published', '1 day', true);

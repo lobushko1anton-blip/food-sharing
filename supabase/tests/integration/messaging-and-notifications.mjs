@@ -206,7 +206,12 @@ try {
     && errorsWith(await openDish(other, dish, seller.id), '42501'), 'Archive preserves existing conversations while denying new general threads');
   check(errorsWith(await rpc('write_dish', seller, { action: 'reject', dish_id: pending, rejection_reason: 'Forged decision' }), '42501')
     && (await rows('notifications', seller, 'dish_id', pending)).data.length === 0, 'Seller cannot trigger a forged moderation notification');
-  assert.ok((await rpc('write_dish', moderator, { action: 'reject', dish_id: pending, rejection_reason: 'Update title' })).ok);
+  const pendingRows = await rows('dishes', moderator, 'id', pending);
+  assert.ok(pendingRows.ok);
+  assert.ok((await rpc('write_dish', moderator, {
+    action: 'reject', dish_id: pending, rejection_reason: 'Update title',
+    details: { submission_id: pendingRows.data[0].moderation_submission_id, request_id: randomUUID() },
+  })).ok);
   check((await rows('notifications', seller, 'dish_id', pending)).data[0]?.kind === 'dish_rejected',
     'An actual moderation decision notifies the listing owner');
   check((await rpc('refresh_expiration_notifications', seller)).data === 1
