@@ -52,3 +52,7 @@ backup.sql
 *.[Ll]ocal[Ss]torage.json
 [Ll]ocal[Ss]torage*.json
 [Ll]ocal-[Ss]torage*.json
+food-sharing-browser-export*.json
+food-sharing-browser-backup*.json
+food-sharing-browser-report*.json
+food-sharing-identity-confirmations*.json

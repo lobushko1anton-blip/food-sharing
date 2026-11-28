@@ -1,0 +1,12 @@
+{
+  "format": "food-sharing-demo-user-manifest",
+  "version": 1,
+  "source": "src/data/mockUsers.ts",
+  "candidates": [
+    { "legacyId": "user-buyer-1", "legacyRole": "buyer" },
+    { "legacyId": "user-cook-1", "legacyRole": "cook" },
+    { "legacyId": "user-cook-2", "legacyRole": "cook" },
+    { "legacyId": "user-cook-3", "legacyRole": "cook" },
+    { "legacyId": "user-mod-1", "legacyRole": "moderator" }
+  ]
+}
