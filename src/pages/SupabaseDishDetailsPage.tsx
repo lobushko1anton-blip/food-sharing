@@ -3,9 +3,10 @@ import { useParams } from 'react-router-dom';
 import { DishReadError } from '../components/dishes/DishReadStatus';
 import { SupabaseDishImage } from '../components/dishes/SupabaseDishImage';
 import { useSupabaseDishRead } from '../hooks/useSupabaseDishRead';
+import { useAuth } from '../context/AuthContext';
 import type { SupabaseDishWithPhotos } from '../services/supabaseDishService';
 import { loadPublicDishSellers, publicDishPhotos, toPublicDish } from '../services/supabasePublicCatalog';
-import { DishBookingLink, DishDetailsView, DishUnavailable } from './DishDetailsPage';
+import { DishBookingLink, DishDetailsView, DishMessageLink, DishUnavailable } from './DishDetailsPage';
 
 export function SupabaseDishDetailsPage() {
   const { id } = useParams<{ id: string }>();
@@ -14,6 +15,7 @@ export function SupabaseDishDetailsPage() {
 }
 
 function PublicDishDetails({ id }: { id: string }) {
+  const { user } = useAuth();
   const load = useCallback(async (signal: AbortSignal) => {
     const { supabaseDishService } = await import('../services/supabaseDishService');
     signal.throwIfAborted();
@@ -32,7 +34,10 @@ function PublicDishDetails({ id }: { id: string }) {
 
   const { row, seller } = state.data;
   return <DishDetailsView dish={toPublicDish(row, seller)} sellerRating={seller} gallery={<PublicDishGallery row={row} />}
-    actions={<div className="pt-2"><DishBookingLink id={row.id} /></div>}
+    actions={<>
+      {user?.role === 'buyer' && user.id !== row.ownerId && <DishMessageLink dishId={row.id} ownerId={row.ownerId} />}
+      <div className="pt-2"><DishBookingLink id={row.id} /></div>
+    </>}
   />;
 }
 

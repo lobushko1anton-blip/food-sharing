@@ -60,6 +60,12 @@ const bookingOffsets = [];
 let loseBookingReply = false;
 let heldBookingRead;
 let heldBookingWrite;
+const chatRows = new Map();
+const chatMessages = [];
+const chatSends = [];
+const openedChats = [];
+let loseChatReply = false;
+let heldChatHistory;
 const moderationRows = new Map();
 const moderationJournal = [];
 const moderationWrites = [];
@@ -106,7 +112,8 @@ const app = await createServer({
         const get = Storage.prototype.getItem;
         window.localModerationReads = [];
         Storage.prototype.getItem = function(key) {
-          if (['food_sharing_moderation_v1', 'food_sharing_dishes_v1', 'food_sharing_current_user', 'food_sharing_registered_users_v1'].includes(key)) {
+          if (['food_sharing_moderation_v1', 'food_sharing_dishes_v1', 'food_sharing_current_user',
+            'food_sharing_registered_users_v1', 'food_sharing_messages_v1', 'food_sharing_bookings_v1'].includes(key)) {
             window.localModerationReads.push(key);
           }
           return get.call(this, key);
@@ -201,7 +208,92 @@ async function simulateAuth(request, response, next) {
     const identity = [...identities.values()].find(entry => request.headers.authorization === `Bearer ${entry.session.access_token}`);
     if (!identity) return json(response, { code: 'session_not_found', msg: 'Fixture session missing' }, 401);
     const { user, role } = identity;
+    const isParty = thread => thread && [thread.buyer_id, thread.seller_id].includes(user.id);
+    const chatHistory = id => chatMessages.filter(row => row.conversation_id === id)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
     switch (url.pathname) {
+      case '/rest/v1/conversations': {
+        assert.equal(request.method, 'GET');
+        assert.equal(url.searchParams.get('last.limit'), '1');
+        const id = url.searchParams.get('id');
+        const bookingId = url.searchParams.get('booking_id');
+        const offset = Number(url.searchParams.get('offset') ?? 0);
+        const limit = Number(url.searchParams.get('limit') ?? 100);
+        const rows = [...chatRows.values()].filter(thread => isParty(thread) && (!id || id === `eq.${thread.id}`)
+          && (!bookingId || bookingId === `eq.${thread.booking_id}`))
+          .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || a.id.localeCompare(b.id)).slice(offset, offset + limit);
+        return json(response, rows.map(row => ({ ...row, booking: bookingRows.get(row.booking_id) ?? null,
+          dish: catalogRows.find(dish => dish.id === row.dish_id && (isCatalogDish(dish) || dish.owner_id === user.id)) ?? null,
+          last: chatHistory(row.id).slice(0, 1) })));
+      }
+      case '/rest/v1/messages': {
+        assert.equal(request.method, 'GET');
+        const id = url.searchParams.get('conversation_id')?.slice(3);
+        if (!isParty(chatRows.get(id))) return json(response, []);
+        const created = url.searchParams.get('created_at');
+        const beforeId = url.searchParams.get('id');
+        let rows = chatHistory(id);
+        if (created?.startsWith('eq.')) rows = rows.filter(row => row.created_at === created.slice(3));
+        if (created?.startsWith('lt.')) rows = rows.filter(row => row.created_at < created.slice(3));
+        if (beforeId?.startsWith('lt.')) rows = rows.filter(row => row.id < beforeId.slice(3));
+        const offset = Number(url.searchParams.get('offset') ?? 0);
+        const limit = Number(url.searchParams.get('limit'));
+        assert.equal(url.searchParams.get('order'), 'created_at.desc,id.desc');
+        const hold = heldChatHistory;
+        if (hold && !hold.requested) { hold.requested = true; await hold.promise; }
+        if (!response.destroyed) return json(response, rows.slice(offset, offset + limit));
+        return;
+      }
+      case '/rest/v1/rpc/open_conversation': {
+        const input = await readJson(request);
+        openedChats.push(input);
+        const { p_dish_id: dishId, p_peer_id: peerId } = input;
+        const existing = [...chatRows.values()].find(row => row.dish_id === dishId && row.booking_id === null
+          && isParty(row) && [row.buyer_id, row.seller_id].includes(peerId));
+        if (existing) return json(response, existing);
+        const dish = catalogRows.find(row => row.id === dishId && isCatalogDish(row));
+        if (role !== 'buyer' || dish?.owner_id !== peerId) return json(response, { code: '42501', message: 'Conversation is unavailable' }, 403);
+        const now = new Date().toISOString();
+        const row = { id: 'synthetic-general-chat', dish_id: dishId, booking_id: null, buyer_id: user.id,
+          seller_id: peerId, created_at: now, updated_at: now };
+        chatRows.set(row.id, row);
+        return json(response, row);
+      }
+      case '/rest/v1/rpc/send_message': {
+        const input = await readJson(request);
+        const { p_conversation_id: id, p_body: body, p_request_id: requestId } = input;
+        const thread = chatRows.get(id);
+        if (!isParty(thread)) return json(response, { code: '42501', message: 'Conversation is unavailable' }, 403);
+        assert.deepEqual(Object.keys(input).sort(), ['p_body', 'p_conversation_id', 'p_request_id']);
+        assert.match(requestId, /^[a-f0-9-]{36}$/);
+        chatSends.push(input);
+        const existing = chatMessages.find(row => row.sender_id === user.id && row.request_id === requestId);
+        if (existing) {
+          assert.equal(existing.body, body);
+          assert.equal(existing.conversation_id, id);
+          return json(response, existing);
+        }
+        const date = new Date().toISOString();
+        const row = { id: `synthetic-${requestId}`, conversation_id: id, sender_id: user.id,
+          recipient_id: user.id === thread.buyer_id ? thread.seller_id : thread.buyer_id,
+          sender_name: 'Учасник діалогу', recipient_name: 'Співрозмовник', body, request_id: requestId,
+          created_at: date, updated_at: date, is_read: false, read_at: null };
+        chatMessages.push(row);
+        thread.updated_at = date;
+        if (loseChatReply) { loseChatReply = false; return json(response, { message: 'Response lost after send' }, 502); }
+        return json(response, row);
+      }
+      case '/rest/v1/rpc/unread_message_count': {
+        const { p_conversation_id: id } = await readJson(request);
+        return json(response, chatMessages.filter(row => row.conversation_id === id && row.recipient_id === user.id && row.is_read === false).length);
+      }
+      case '/rest/v1/rpc/mark_messages_read': {
+        const { p_conversation_id: id } = await readJson(request);
+        if (!isParty(chatRows.get(id))) return json(response, { code: '42501', message: 'Conversation is unavailable' }, 403);
+        const unread = chatMessages.filter(row => row.conversation_id === id && row.recipient_id === user.id && row.is_read !== true);
+        for (const row of unread) { row.is_read = true; row.read_at = new Date().toISOString(); }
+        return json(response, unread.length);
+      }
       case '/rest/v1/bookings': {
         const party = role === 'cook' ? 'seller_id' : 'buyer_id';
         assert.notEqual(role, 'moderator');
@@ -470,7 +562,6 @@ async function simulateAuth(request, response, next) {
       case '/auth/v1/logout': return failLogout ? json(response, { msg: 'Fixture logout failure' }, 400) : json(response, null, 204);
       case '/rest/v1/rpc/get_my_role': return json(response, role);
       case '/rest/v1/rpc/get_profile_summary': {
-        assert.equal(role, 'moderator');
         const { profile_id: sellerId } = await readJson(request);
         assert.equal(url.searchParams.get('select'), 'display_name');
         const name = sellerId === cookId ? 'Синтетичний кухар без публікацій' : 'Інший синтетичний кухар';
@@ -1568,6 +1659,101 @@ try {
   await visible('Вхід до облікового запису', '/login');
   assert.deepEqual(await localData(), original);
   console.log('PASS — moderation queue pagination and counts, filters and search, private cover, direct reload, role isolation, reason, approval/rejection, retry UUID, stale submission, updated history and queue, account change and no legacy reads.');
+
+  const chatPath = `/messages?bookingId=${encodeURIComponent(created.id)}`;
+  await navigate('/messages');
+  await visible('Вхід до облікового запису', '/login');
+  await type({ 'login-email': 'buyer@example.test', 'login-password': password });
+  await visible('Діалогів поки немає', '/messages');
+  const bookingChat = { id: 'synthetic-booking-chat', dish_id: created.dish_id, booking_id: created.id,
+    buyer_id: created.buyer_id, seller_id: created.seller_id, created_at: created.created_at, updated_at: created.updated_at };
+  chatRows.set(bookingChat.id, bookingChat);
+  for (let index = 0; index < 55; index++) {
+    const buyerSent = index % 2 === 0;
+    const date = new Date(Date.now() - (100 - index) * 1000).toISOString();
+    chatMessages.push({ id: `history-${String(index).padStart(2, '0')}`, conversation_id: bookingChat.id,
+      sender_id: buyerSent ? bookingChat.buyer_id : bookingChat.seller_id,
+      recipient_id: buyerSent ? bookingChat.seller_id : bookingChat.buyer_id,
+      sender_name: 'Відправник', recipient_name: 'Одержувач', body: `Синтетична репліка №${index}`, request_id: null,
+      created_at: date, updated_at: date, is_read: index === 54 ? null : false, read_at: null });
+  }
+  await navigate('/messages');
+  await waitFor(() => evaluate(`Boolean(document.querySelector('main [aria-label="Непрочитаних повідомлень: 27"]'))`), 'server unread count in the inbox');
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 812, deviceScaleFactor: 1, mobile: true });
+  await evaluate(`document.querySelector('button[aria-label="Відкрити меню"]').click()`);
+  assert.equal(await evaluate(`Boolean([...document.querySelectorAll('header a[href="/messages"]')].find(link => link.offsetWidth > 0))`), true);
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await navigate(`/my-bookings?bookingId=${encodeURIComponent(created.id)}`);
+  await visible(created.reference, '/my-bookings');
+  await evaluate(`document.querySelector('main article a[href^="/messages"]').click()`);
+  await visible('Синтетична репліка №54', '/messages');
+  assert.equal(await evaluate('location.pathname + location.search'), chatPath);
+  await visible('Стан прочитання невідомий', '/messages');
+  assert.equal(openedChats.length, 0);
+  await waitFor(() => evaluate(`!document.querySelector('main [aria-label^="Непрочитаних повідомлень"]')`), 'unread state cleared after server acknowledges');
+  assert.equal(chatMessages.filter(row => row.recipient_id === created.buyer_id && row.is_read === true).length, 27);
+  assert.equal(await evaluate(`document.querySelector('[role="log"]').innerText.includes('Синтетична репліка №0')`), false);
+  await click('Раніші повідомлення');
+  await visible('Синтетична репліка №0', '/messages');
+  assert.equal(await evaluate(`document.querySelector('[role="log"]').innerText.match(/Синтетична репліка №[0-9]+/g).length`), 55);
+
+  const sendChat = () => evaluate(`document.querySelector('main button[type="submit"]').click()`);
+  await type({ message: 'Повідомлення з втраченою відповіддю' }, 0);
+  loseChatReply = true;
+  await sendChat();
+  await visible('Не вдалося отримати відповідь сервера.', '/messages');
+  assert.equal(await evaluate('document.getElementById("message").disabled'), true);
+  assert.equal(await evaluate(`document.querySelector('[role="log"]').innerText.includes('Повідомлення з втраченою відповіддю')`), false);
+  await sendChat();
+  await visible('Повідомлення з втраченою відповіддю', '/messages');
+  assert.deepEqual(chatSends[0], chatSends[1]);
+  assert.equal(chatMessages.filter(row => row.request_id === chatSends[0].p_request_id).length, 1);
+  await visible('Надіслано', '/messages');
+
+  const pageTime = await evaluate('performance.timeOrigin');
+  await cdp('Page.reload');
+  await waitFor(async () => {
+    try { return (await evaluate('performance.timeOrigin')) !== pageTime; } catch { return false; }
+  }, 'message page reload');
+  await visible('Повідомлення з втраченою відповіддю', '/messages');
+  assert.equal(await evaluate('location.pathname + location.search'), chatPath);
+  await changeAccount('cook');
+  await waitFor(() => evaluate(`Boolean(document.querySelector('main header a[href^="/orders?bookingId="]'))`), 'same booking conversation for cook');
+  await waitFor(() => chatMessages.some(row => row.request_id === chatSends[0].p_request_id && row.is_read), 'cook acknowledges the buyer message');
+  assert.equal(chatRows.size, 1);
+  await changeAccount('buyer');
+  await visible('Прочитано', '/messages');
+
+  const chatDish = dishRow('synthetic-message-dish', 'Страва для загальних питань');
+  catalogRows = [chatDish];
+  await navigate(`/dishes/${chatDish.id}`);
+  await visible('Написати продавцеві', `/dishes/${chatDish.id}`);
+  await evaluate(`document.querySelector('main a[href^="/messages?dish="]').click()`);
+  await visible('Почніть діалог про цю страву.', '/messages');
+  await type({ message: 'Окреме загальне питання' }, 0);
+  await sendChat();
+  await visible('Окреме загальне питання', '/messages');
+  assert.equal(chatRows.size, 2);
+  assert.equal(openedChats.every(input => !('p_booking_id' in input)), true);
+  await waitFor(() => evaluate(`document.querySelector('main aside li a')?.getAttribute('href')?.includes('dish=')`), 'newest general conversation sorts first in its peer group');
+  assert.equal(await evaluate(`document.querySelector('[role="log"]').innerText.includes('Синтетична репліка')`), false);
+
+  const delayedChat = Promise.withResolvers();
+  heldChatHistory = { ...delayedChat, requested: false, release: delayedChat.resolve };
+  await navigate(chatPath);
+  await waitFor(() => heldChatHistory.requested, 'previous account has a history read in progress');
+  await changeAccount('buyer-alt');
+  await visible('Діалог цієї заявки недоступний', '/messages');
+  heldChatHistory.release();
+  assert.equal(await evaluate(`Boolean(document.querySelector('[role="log"]')) || document.body.innerText.includes('Синтетична репліка')`), false);
+  const strangerSend = await rpc(identities.get('buyer-alt'), 'send_message', { p_conversation_id: bookingChat.id,
+    p_body: 'Сторонній запит', p_request_id: crypto.randomUUID() });
+  assert.equal(strangerSend.status, 403);
+  await strangerSend.json();
+  assert.deepEqual(await evaluate('window.localModerationReads'), []);
+  assert.equal(await evaluate(`Object.keys(sessionStorage).some(key => key.startsWith('food_sharing_expanded_message_groups_v1:'))`), false);
+  assert.deepEqual(await localData(), original);
+  console.log('PASS — messaging empty inbox, booking and dish links, shared participants, read receipts and counts, cursor history, retry UUID, sorting, F5, mobile navigation, account change and RLS-shaped isolation.');
 } finally {
   for (const hold of heldProfiles.values()) hold.release();
   heldProfileWrite?.release();
@@ -1576,6 +1762,7 @@ try {
   heldBookingRead?.release();
   heldBookingWrite?.release();
   heldModerationRead?.release();
+  heldChatHistory?.release();
   socket?.close();
   browser?.kill();
   await app.close();

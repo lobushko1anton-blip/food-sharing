@@ -26,7 +26,8 @@ function builder<T>(data: T, error: unknown = null, status = 200) {
   const result = { data, error, status };
   return {
     select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), order: vi.fn().mockReturnThis(),
-    range: vi.fn().mockReturnThis(), setHeader: vi.fn().mockReturnThis(),
+    range: vi.fn().mockReturnThis(), setHeader: vi.fn().mockReturnThis(), limit: vi.fn().mockReturnThis(),
+    lt: vi.fn().mockReturnThis(), abortSignal: vi.fn().mockReturnThis(),
     single: vi.fn().mockResolvedValue(result), maybeSingle: vi.fn().mockResolvedValue(result),
     overrideTypes: vi.fn().mockResolvedValue(result),
     then: (resolve: (value: typeof result) => unknown) => Promise.resolve(result).then(resolve),
@@ -46,6 +47,41 @@ beforeEach(() => {
 });
 
 describe('Supabase messages', () => {
+  it('reads an existing booking dialog by its textual booking ID without invoking a write', async () => {
+    const signal = new AbortController().signal;
+    const read = builder({ ...bookingThread, booking: null, dish: null, last: [] });
+    client.from.mockReturnValue(read);
+    const result = await messages.getConversationSummary({ bookingId: bookingThread.booking_id }, { accountId: thread.buyer_id, signal });
+    expect(result?.conversation.id).toBe(bookingThread.id);
+    expect(read.eq).toHaveBeenCalledWith('booking_id', bookingThread.booking_id);
+    expect(read.limit).toHaveBeenCalledWith(1, { referencedTable: 'last' });
+    expect(read.abortSignal).toHaveBeenCalledWith(signal);
+    expect(client.rpc).not.toHaveBeenCalled();
+  });
+
+  it('uses both timestamps and IDs to read older messages without shifting the page after a send', async () => {
+    const tie = { ...history, id: 'tie-before' };
+    const older = { ...history, id: 'earlier', created_at: '2026-11-28T11:59:59Z' };
+    const same = builder([tie]);
+    const past = builder([older]);
+    client.from.mockReturnValueOnce(same).mockReturnValueOnce(past);
+    const result = await messages.listOlderMessages(thread.id, { id: history.id, createdAt: time }, 2, { accountId: thread.buyer_id });
+    expect(result.map(row => row.id)).toEqual([tie.id, older.id]);
+    expect(same.eq).toHaveBeenCalledWith('created_at', time);
+    expect(same.lt).toHaveBeenCalledWith('id', history.id);
+    expect(past.lt).toHaveBeenCalledWith('created_at', time);
+    expect(past.limit).toHaveBeenCalledWith(1);
+  });
+
+  it('stops requests about a previous account before any RPC or data read', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(messages.listConversationSummaries({}, { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(messages.markMessagesRead(thread.id, { accountId: thread.seller_id })).rejects.toMatchObject({ code: 'account_changed' });
+    expect(client.from).not.toHaveBeenCalled();
+    expect(client.rpc).not.toHaveBeenCalled();
+  });
+
   it('opens a general conversation using the dish and peer, retaining historical dates', async () => {
     const rpc = builder(thread);
     client.rpc.mockReturnValue(rpc);

@@ -53,7 +53,7 @@ export const DishDetailsPage: FC = () => {
       {images.length > 1 && <div className="mt-3 grid grid-cols-5 gap-2" aria-label="Галерея фотографій страви">{images.map((photo, index) => <button type="button" key={`${index}-${photo.slice(0,30)}`} onClick={() => setActivePhoto(index)} className={`aspect-square overflow-hidden rounded-lg border-2 ${activePhoto === index ? 'border-brand-700' : 'border-transparent'}`} aria-label={`Показати фото ${index+1}`} aria-pressed={activePhoto === index}><img src={photo} alt="" className="h-full w-full object-cover"/></button>)}</div>}
     </>}
     actions={<>
-      {user?.role === 'buyer' && user.id !== dish.ownerId && <Link to={messageLink({ dishId: dish.id, peerId: dish.ownerId })} className="inline-flex gap-2 items-center justify-center px-4 py-3 rounded-xl border border-brand-700 text-brand-700 dark:text-brand-400 text-sm font-semibold"><MessageCircle size={17}/>Написати продавцеві</Link>}
+      {user?.role === 'buyer' && user.id !== dish.ownerId && <DishMessageLink dishId={dish.id} ownerId={dish.ownerId} />}
       <div className="pt-2">
         {isAvailable ? <DishBookingLink id={dish.id} /> : <button type="button" disabled className="w-full py-3 px-4 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 font-medium cursor-not-allowed">
           {unavailableLabel}
@@ -65,6 +65,13 @@ export const DishDetailsPage: FC = () => {
       emptyMessage="Ще немає відгуків про цю страву." className="mt-10 scroll-mt-24 space-y-4"/>}
   />;
 };
+
+export function DishMessageLink({ dishId, ownerId }: { dishId: string; ownerId: string }) {
+  return <Link to={messageLink({ dishId, peerId: ownerId })}
+    className="inline-flex gap-2 items-center justify-center px-4 py-3 rounded-xl border border-brand-700 text-brand-700 dark:text-brand-400 text-sm font-semibold">
+    <MessageCircle size={17}/>Написати продавцеві
+  </Link>;
+}
 
 export function DishBookingLink({ id }: { id: string }) {
   return <Link to={`/dishes/${id}/book`} className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-brand-700 hover:bg-brand-600 text-white font-semibold transition-colors">

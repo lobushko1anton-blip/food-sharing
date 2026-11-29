@@ -22,6 +22,7 @@ export class SupabaseCommunicationError extends Error {
 type Result<T> = { data: T | null; error: unknown; status?: number };
 type RequestContext = { client: SupabaseClient; authorization: string; accountId: string };
 export type CommunicationPage = { offset?: number; limit?: number };
+export type CommunicationRequestOptions = { accountId?: string; signal?: AbortSignal };
 
 function requestError(cause: unknown, status: number | undefined, write: boolean) {
   const error = (cause ?? {}) as { code?: string; message?: string; status?: number; name?: string };
@@ -79,8 +80,9 @@ async function currentSession(client: SupabaseClient) {
 export function createCommunicationRequest(getClient: () => SupabaseClient = getSupabaseClient) {
   return async function withSession<T>(
     run: (context: RequestContext) => Promise<T>,
-    { write = false, accountId }: { write?: boolean; accountId?: string } = {},
+    { write = false, accountId, signal }: CommunicationRequestOptions & { write?: boolean } = {},
   ): Promise<T> {
+    signal?.throwIfAborted();
     let client: SupabaseClient;
     try {
       client = getClient();
@@ -88,6 +90,7 @@ export function createCommunicationRequest(getClient: () => SupabaseClient = get
       throw new SupabaseCommunicationError('configuration_error');
     }
     const session = await currentSession(client);
+    signal?.throwIfAborted();
     if (!session) throw new SupabaseCommunicationError('unauthenticated');
     if (accountId !== undefined && accountId !== session.user.id) {
       throw new SupabaseCommunicationError('account_changed');
@@ -96,6 +99,7 @@ export function createCommunicationRequest(getClient: () => SupabaseClient = get
     const result = await run({
       client, accountId: session.user.id, authorization: `Bearer ${session.access_token}`,
     });
+    signal?.throwIfAborted();
     let latest: Session | null;
     try {
       latest = await currentSession(client);
@@ -103,6 +107,7 @@ export function createCommunicationRequest(getClient: () => SupabaseClient = get
       if (error instanceof SupabaseCommunicationError) throw new SupabaseCommunicationError(error.code, write);
       throw error;
     }
+    signal?.throwIfAborted();
     if (latest?.user.id !== session.user.id) throw new SupabaseCommunicationError('account_changed', write);
     return result;
   };

@@ -70,7 +70,8 @@ it.each(['buyer', 'cook', 'moderator'] as const)('links only connected server se
   expect(html.includes('href="/my-bookings"')).toBe(role === 'buyer');
   expect(html.includes('href="/orders"')).toBe(role === 'cook');
   expect(html.includes('href="/moderation"')).toBe(role === 'moderator');
-  expect(html).not.toMatch(/href="\/(messages|notifications)"/);
+  expect(html).toContain('href="/messages"');
+  expect(html).not.toMatch(/href="\/notifications"/);
   if (role !== 'cook') {
     for (const route of ['/my-dishes', '/my-dishes/new', '/my-dishes/known-id/edit']) {
       expect(render(route, auth)).toContain('Доступ обмежено');
