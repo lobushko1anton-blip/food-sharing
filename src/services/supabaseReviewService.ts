@@ -52,15 +52,17 @@ export function createSupabaseReviewService(getClient?: () => SupabaseClient) {
       });
     },
 
-    async getSellerRatings(sellerIds: readonly string[]): Promise<ReadonlyMap<string, SupabaseSellerRating>> {
+    async getSellerRatings(sellerIds: readonly string[], signal?: AbortSignal): Promise<ReadonlyMap<string, SupabaseSellerRating>> {
       sellerIds.forEach(requireUuid);
       const ids = [...new Set(sellerIds.map(id => id.toLowerCase()))];
       if (ids.length === 0) return new Map();
       if (ids.length > 100) throw new SupabaseReviewModerationError('invalid_input');
       return publicRequest(async ({ client, query }) => {
-        const rows = await query(() => client.rpc('get_seller_ratings', { p_seller_ids: ids })
-          .select('seller_id,seller_display_name,rating,review_count')
-          .overrideTypes<SellerRatingRow[], { merge: false }>());
+        const rows = await query(() => {
+          const request = client.rpc('get_seller_ratings', { p_seller_ids: ids })
+            .select('seller_id,seller_display_name,rating,review_count');
+          return (signal ? request.abortSignal(signal) : request).overrideTypes<SellerRatingRow[], { merge: false }>();
+        });
         if (!Array.isArray(rows)) throw new SupabaseReviewModerationError('unexpected_error');
         return new Map(rows.map(row => [row.seller_id, fromSellerRatingRow(row)]));
       });

@@ -1,5 +1,5 @@
 import type { FC } from 'react';
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Outlet } from 'react-router-dom';
 import { ThemeProvider } from './context/ThemeContext';
 import { AuthProvider, type DataMode } from './context/AuthContext';
 import { MainLayout } from './components/layout/MainLayout';
@@ -25,6 +25,9 @@ import { NotificationsPage } from './pages/NotificationsPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { ReviewPage } from './pages/ReviewPage';
 import { authCallbackPath } from './utils/authNavigation';
+import { SupabaseMapSessionProvider } from './context/MapSessionContext';
+import { SupabaseCatalogLayout, SupabaseCatalogPage, SupabaseMapPage } from './pages/SupabaseCatalogPages';
+import { SupabaseDishDetailsPage } from './pages/SupabaseDishDetailsPage';
 
 function LocalRoutes() {
   return <Routes>
@@ -65,9 +68,13 @@ function SupabaseRoutes() {
     <Route path="/register" element={<RegisterPage />} />
     <Route path={authCallbackPath} element={<AuthCallbackPage />} />
     <Route element={<SupabaseLayout />}>
-      <Route path="/" element={<PendingSection />} />
-      <Route path="/map" element={<PendingSection />} />
-      <Route path="/dishes/:id" element={<PendingSection />} />
+      <Route element={<SupabaseMapSessionProvider><Outlet /></SupabaseMapSessionProvider>}>
+        <Route element={<SupabaseCatalogLayout />}>
+          <Route path="/" element={<SupabaseCatalogPage />} />
+          <Route path="/map" element={<SupabaseMapPage />} />
+        </Route>
+        <Route path="/dishes/:id" element={<SupabaseDishDetailsPage />} />
+      </Route>
       <Route element={<RoleRoute />}>
         <Route path="/profile" element={<SupabaseAccountPage />} />
         <Route path="/messages" element={<PendingSection />} />

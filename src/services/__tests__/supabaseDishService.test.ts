@@ -22,7 +22,7 @@ const denied = { code: '42501', message: 'Forbidden' };
 function query<T>(data: T, error: unknown = null) {
   return {
     select: vi.fn().mockReturnThis(), order: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(),
-    range: vi.fn().mockReturnThis(), setHeader: vi.fn().mockReturnThis(),
+    range: vi.fn().mockReturnThis(), setHeader: vi.fn().mockReturnThis(), abortSignal: vi.fn().mockReturnThis(),
     maybeSingle: vi.fn().mockResolvedValue({ data, error }), single: vi.fn().mockResolvedValue({ data, error }),
     overrideTypes: vi.fn().mockResolvedValue({ data, error }),
   };
@@ -80,6 +80,19 @@ describe('supabaseDishService', () => {
     await expect(service.getById(dish.id)).resolves.toBeNull();
     expect(hidden.eq).toHaveBeenCalledWith('id', dish.id);
     await expect(service.getById(dish.id)).rejects.toMatchObject({ cause: { code: '503' } });
+  });
+
+  it('reads public details only through the catalog view and supports cancellation', async () => {
+    const signal = new AbortController().signal;
+    const available = query({ ...dish, dish_photos: [ready] });
+    const unavailable = query(null);
+    client.from.mockReturnValueOnce(available).mockReturnValueOnce(unavailable);
+    await expect(service.getPublicById(dish.id, signal)).resolves.toMatchObject({ id: dish.id });
+    await expect(service.getPublicById('known-draft-id', signal)).resolves.toBeNull();
+    expect(client.from.mock.calls).toEqual([['catalog_dishes'], ['catalog_dishes']]);
+    expect(available.eq).toHaveBeenCalledWith('id', dish.id);
+    expect(unavailable.eq).toHaveBeenCalledWith('id', 'known-draft-id');
+    expect(available.abortSignal).toHaveBeenCalledWith(signal);
   });
 
   it('lists drafts for the session owner and pins the bearer token', async () => {

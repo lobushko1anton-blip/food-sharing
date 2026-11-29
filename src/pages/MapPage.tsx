@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Loader2, LocateFixed, MapPin, Minus, Plus, RefreshCw } from 'lucide-react';
 import { DishFilters, filterDishes } from '../components/catalog/DishFilters';
@@ -19,6 +19,7 @@ import { defaultMapCamera, type Camera } from '../utils/mapSession';
 import { DishMapPin } from '../components/map/DishMapPin';
 import { DishMapGroupPopup, DishMapPopup } from '../components/map/DishMapPopup';
 import { LocationControls } from '../components/map/LocationControls';
+import type { Dish } from '../types/dish';
 
 type Viewport = { width: number; height: number };
 type PanStart = { pointerId: number; x: number; y: number; camera: Camera };
@@ -37,6 +38,13 @@ const relativeMapPosition = (point: MapCenter, center: MapCenter, zoom: number) 
 export function MapPage() {
   const now = useNow(30_000);
   const dishes = useMemo(() => dishService.getCatalogDishes(now), [now]);
+  return <MapView dishes={dishes} now={now} />;
+}
+
+export function MapView({ dishes, now, renderPhoto, resultsStatus, hideResults, refreshDishes }: {
+  dishes: Dish[]; now: number; renderPhoto?: (dish: Dish, className: string) => ReactNode;
+  resultsStatus?: ReactNode; hideResults?: boolean; refreshDishes?: () => void;
+}) {
   const [{ camera, filters, radius, sortOverride }, setSession] = useMapSession();
   const { state } = useLocation();
   const setCamera = useCallback((update: SetStateAction<Camera>) => {
@@ -231,6 +239,7 @@ export function MapPage() {
     setCamera(userLocation ? { center: [userLocation.latitude, userLocation.longitude], zoom: 15 } : defaultMapCamera);
     setSelected(null);
     setOpenClusterKey(null);
+    refreshDishes?.();
   };
   const active = filtered.find(item => item.id === selected) || null;
   const getMapStyle = (position: MapCenter) => {
@@ -244,7 +253,7 @@ export function MapPage() {
 
   return <section className="space-y-4">
     <div className="flex justify-between items-center gap-3 flex-wrap">
-      <div><h1 className="text-3xl font-semibold">Мапа страв поблизу</h1><p className="page-subtitle mt-1">Обирайте домашні страви поруч та бронюйте порції</p></div>
+      <div><h1 className="text-3xl font-semibold">Мапа страв поблизу</h1><p className="page-subtitle mt-1">{refreshDishes ? 'Знайдіть домашні страви поруч' : 'Обирайте домашні страви поруч та бронюйте порції'}</p></div>
       <button type="button" onClick={refreshMap} className="inline-flex gap-2 items-center text-brand-700 dark:text-brand-400 text-sm font-semibold"><RefreshCw size={16}/>Оновити мапу</button>
     </div>
     <DishFilters dishes={dishes} filters={filters} compact radius={radius}
@@ -253,6 +262,7 @@ export function MapPage() {
     {radius !== null && !userLocation && <div className="rounded-xl border border-amber-500/60 bg-amber-50 p-3 text-sm text-amber-950 dark:bg-amber-950/40 dark:text-amber-200" role="status">Для пошуку в радіусі {radius} км потрібно визначити своє місцезнаходження через GPS або вибрати точку вручну.</div>}
 
     <LocationControls selection={location} onMap />
+    {resultsStatus}
 
     <div className="grid lg:grid-cols-[minmax(0,7fr)_minmax(270px,3fr)] gap-4 items-start">
       <div ref={mapRef} className={`relative min-h-[480px] touch-none select-none overflow-hidden rounded-2xl border border-brand-700/40 bg-[#e6eee8] dark:bg-[#263d3a] sm:min-h-[560px] ${pickOnMap ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'}`}
@@ -274,8 +284,8 @@ export function MapPage() {
           {visiblePopup && popupPlacement && <div
             className="pointer-events-none absolute z-[35] hidden lg:block"
             style={{ left: `calc(50% + ${popupPlacement.left - viewport.width / 2}px)`, top: `calc(50% + ${popupPlacement.top - viewport.height / 2}px)`, width: popupPlacement.width, transform: 'translateX(-50%)' }}>
-            {expandedCluster ? <DishMapGroupPopup dishes={expandedClusterDishes} onChoose={id => chooseDish(id, true)} onClose={() => setOpenClusterKey(null)} />
-              : activeDish && <DishMapPopup dish={activeDish} origin={origin} onClose={closePopup} />}
+            {expandedCluster ? <DishMapGroupPopup dishes={expandedClusterDishes} renderPhoto={renderPhoto} onChoose={id => chooseDish(id, true)} onClose={() => setOpenClusterKey(null)} />
+              : activeDish && <DishMapPopup dish={activeDish} renderPhoto={renderPhoto} origin={origin} onClose={closePopup} />}
           </div>}
           {userLocation && locationStyle && <div className="absolute z-20 pointer-events-none" style={locationStyle} aria-hidden="true">
             {accuracyPx > 0 && <div className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full bg-blue-400/20 border border-blue-500/40" style={{ width: accuracyPx * 2, height: accuracyPx * 2 }} />}
@@ -285,9 +295,9 @@ export function MapPage() {
         </div>
         {/* Mobile dock: the selected dish remains usable without scrolling down to the side list. */}
         {visiblePopup && <div className="absolute inset-x-3 bottom-12 z-[38] lg:hidden" data-map-control="true">
-          {expandedCluster ? <DishMapGroupPopup dishes={expandedClusterDishes} onChoose={id => chooseDish(id, true)} onClose={() => setOpenClusterKey(null)} />
+          {expandedCluster ? <DishMapGroupPopup dishes={expandedClusterDishes} renderPhoto={renderPhoto} onChoose={id => chooseDish(id, true)} onClose={() => setOpenClusterKey(null)} />
             : activeDish && <>
-              <DishMapPopup dish={activeDish} origin={origin} onClose={closePopup} />
+              <DishMapPopup dish={activeDish} renderPhoto={renderPhoto} origin={origin} onClose={closePopup} />
               <button type="button" onClick={() => listRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })} className="mt-1.5 bg-white/95 dark:bg-[#273642] text-brand-700 dark:text-brand-300 border border-brand-700/50 rounded-lg w-full py-2 text-xs font-semibold">Показати в списку «Страви поруч»</button>
             </>}
         </div>}
@@ -301,7 +311,7 @@ export function MapPage() {
         <p className="absolute bottom-2 right-2 z-30 bg-white/90 text-[10px] px-1 text-[#19273b]" data-map-control="true">© <a target="_blank" rel="noreferrer" href="https://www.openstreetmap.org/copyright" className="underline">OpenStreetMap contributors</a></p>
       </div>
       <aside ref={listRef} aria-label="Страви поруч" className="rounded-2xl border border-brand-700/60 p-3 max-h-[480px] lg:max-h-[560px] overflow-y-auto scroll-smooth">
-        <div className="flex justify-between items-center gap-2 mb-2"><h2 className="text-lg font-semibold">Страви поруч</h2><p className="page-subtitle text-xs tabular-nums">{filtered.length} страв · {locatedCount} на мапі</p></div>
+        <div className="flex justify-between items-center gap-2 mb-2"><h2 className="text-lg font-semibold">Страви поруч</h2>{!hideResults && <p className="page-subtitle text-xs tabular-nums">{filtered.length} страв · {locatedCount} на мапі</p>}</div>
         <label className="block mb-2 text-xs font-semibold" htmlFor="map-sort-mode">Сортувати оголошення
           <select id="map-sort-mode" value={sortMode} onChange={event => {
             const sortOverride = event.target.value as DishSortMode;
@@ -319,7 +329,7 @@ export function MapPage() {
             : 'Місцезнаходження не визначено — за замовчуванням найновіші першими.'}
         </p>
         {missingCount > 0 && radius === null && <p className="mb-2 text-xs text-amber-700 dark:text-amber-300">Для {missingCount} оголошень потрібно підтвердити адресу: їх не показано маркерами.</p>}
-        {!filtered.length && <p className="text-sm p-4">{radius !== null && !userLocation ? 'Спочатку визначте місцезнаходження, щоб показати страви в обраному радіусі.' : 'Поблизу немає доступних страв за обраними фільтрами.'}</p>}
+        {!hideResults && !filtered.length && <p className="text-sm p-4">{radius !== null && !userLocation ? 'Спочатку визначте місцезнаходження, щоб показати страви в обраному радіусі.' : 'Поблизу немає доступних страв за обраними фільтрами.'}</p>}
         <div className="space-y-2.5">{filtered.map(dish => {
           const isActive = active?.id === dish.id;
           const point = coordinatesOf(dish);
@@ -327,7 +337,7 @@ export function MapPage() {
             className={`panel relative p-3 pl-4 space-y-2 border-2 transition-[border-color,background-color,box-shadow] duration-150 ${isActive ? '!border-brand-500 !bg-brand-50 dark:!bg-[#194333] shadow-[0_0_0_2px_rgba(37,179,89,0.3)]' : '!border-transparent'}`}>
             {isActive && <span aria-hidden="true" className="absolute left-0 top-2 bottom-2 w-[5px] rounded-r bg-brand-500" />}
             <button type="button" onClick={() => selectFromList(dish.id)} aria-pressed={isActive} className="flex gap-2 items-start text-left w-full min-w-0">
-              {dish.imageUrl ? <img src={dish.imageUrl} alt="" className="w-[72px] h-[68px] object-cover rounded-lg bg-white shrink-0"/> : <div className="w-[72px] h-[68px] bg-white rounded-lg shrink-0" aria-label="Фото відсутнє"/>}
+              {renderPhoto?.(dish, 'w-[72px] h-[68px] rounded-lg shrink-0') ?? (dish.imageUrl ? <img src={dish.imageUrl} alt="" className="w-[72px] h-[68px] object-cover rounded-lg bg-white shrink-0"/> : <div className="w-[72px] h-[68px] bg-white rounded-lg shrink-0" aria-label="Фото відсутнє"/>)}
               <div className="min-w-0 flex-1">
                 <div className="flex items-start gap-1 justify-between"><h3 className="font-semibold line-clamp-2 text-sm">{dish.title}</h3>{isActive && <span className="shrink-0 rounded-full bg-brand-700 text-white px-2 py-0.5 text-[10px] font-bold">Вибрано</span>}</div>
                 <p className="font-bold text-sm mt-1">{dish.isFree ? 'Безкоштовно' : `${dish.price} грн за порцію`}</p>

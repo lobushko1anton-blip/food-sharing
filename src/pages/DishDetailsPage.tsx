@@ -1,4 +1,4 @@
-import { useEffect, useState, type FC } from 'react';
+import { useEffect, useState, type FC, type ReactNode } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
 import { ArrowLeft, MapPin, Users, AlertTriangle, ChefHat, ShoppingBag, MessageCircle } from 'lucide-react';
 import { dishService, getDishImages } from '../services/dishService';
@@ -10,7 +10,8 @@ import { useAuth } from '../context/AuthContext';
 import { reviewService } from '../services/reviewService';
 import { formatDishAddress } from '../utils/address';
 import { messageLink } from '../utils/messageLinks';
-import { formatRatingSummary, summarizeRatings } from '../utils/reviews';
+import { formatRatingSummary, summarizeRatings, type RatingSummary } from '../utils/reviews';
+import type { Dish } from '../types/dish';
 
 export const DishDetailsPage: FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -27,18 +28,7 @@ export const DishDetailsPage: FC = () => {
     section?.scrollIntoView({ block: 'start' });
   }, [hash, key, id]);
 
-  if (!dish) {
-    return (
-      <div className="text-center py-16 space-y-4">
-        <h1 className="text-2xl font-bold">Страву не знайдено</h1>
-        <p className="text-slate-500">Можливо, оголошення було видалено або посилання некоректне.</p>
-        <Link to="/" className="inline-flex items-center gap-2 text-brand-700 dark:text-brand-400 hover:underline font-medium">
-          <ArrowLeft className="w-4 h-4" />
-          Повернутися до каталогу
-        </Link>
-      </div>
-    );
-  }
+  if (!dish) return <DishUnavailable />;
 
   const images = getDishImages(dish);
   const displayedPhoto = images[activePhoto] ?? images[0];
@@ -55,6 +45,43 @@ export const DishDetailsPage: FC = () => {
       ? 'Строк придатності закінчився'
       : 'Немає вільних порцій';
 
+  return <DishDetailsView dish={dish} sellerRating={sellerRating}
+    gallery={<>
+      <div className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 aspect-[16/10]">
+        {displayedPhoto ? <img src={displayedPhoto} alt={`${dish.title} — фото ${activePhoto + 1}`} className="w-full h-full object-cover" /> : <p className="flex h-full items-center justify-center text-sm text-slate-500">Фото не додано</p>}
+      </div>
+      {images.length > 1 && <div className="mt-3 grid grid-cols-5 gap-2" aria-label="Галерея фотографій страви">{images.map((photo, index) => <button type="button" key={`${index}-${photo.slice(0,30)}`} onClick={() => setActivePhoto(index)} className={`aspect-square overflow-hidden rounded-lg border-2 ${activePhoto === index ? 'border-brand-700' : 'border-transparent'}`} aria-label={`Показати фото ${index+1}`} aria-pressed={activePhoto === index}><img src={photo} alt="" className="h-full w-full object-cover"/></button>)}</div>}
+    </>}
+    actions={<>
+      {user?.role === 'buyer' && user.id !== dish.ownerId && <Link to={messageLink({ dishId: dish.id, peerId: dish.ownerId })} className="inline-flex gap-2 items-center justify-center px-4 py-3 rounded-xl border border-brand-700 text-brand-700 dark:text-brand-400 text-sm font-semibold"><MessageCircle size={17}/>Написати продавцеві</Link>}
+      <div className="pt-2">
+        {isAvailable ? <Link to={`/dishes/${dish.id}/book`} className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-brand-700 hover:bg-brand-600 text-white font-semibold transition-colors">
+          <ShoppingBag className="w-5 h-5" /> Забронювати страву
+        </Link> : <button type="button" disabled className="w-full py-3 px-4 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 font-medium cursor-not-allowed">
+          {unavailableLabel}
+        </button>}
+      </div>
+    </>}
+    feedback={<ReviewsSection key={dish.id} id="reviews" title="Відгуки покупців" reviews={reviews}
+      summary={reviews.length ? `Рейтинг страви: ${formatRatingSummary(dishRating)}` : undefined}
+      emptyMessage="Ще немає відгуків про цю страву." className="mt-10 scroll-mt-24 space-y-4"/>}
+  />;
+};
+
+export function DishUnavailable({ server = false }: { server?: boolean }) {
+  return <div className="text-center py-16 space-y-4">
+    <h1 className="text-2xl font-bold">Страву не знайдено</h1>
+    <p className="text-slate-500">{server ? 'Оголошення більше недоступне або посилання некоректне.' : 'Можливо, оголошення було видалено або посилання некоректне.'}</p>
+    <Link to="/" className="inline-flex items-center gap-2 text-brand-700 dark:text-brand-400 hover:underline font-medium">
+      <ArrowLeft className="w-4 h-4" />
+      Повернутися до каталогу
+    </Link>
+  </div>;
+}
+
+export function DishDetailsView({ dish, sellerRating, gallery, actions, feedback }: {
+  dish: Dish; sellerRating?: RatingSummary; gallery: ReactNode; actions: ReactNode; feedback?: ReactNode;
+}) {
   return (
     <div className="space-y-6">
       <Link
@@ -66,13 +93,7 @@ export const DishDetailsPage: FC = () => {
       </Link>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-        <div className="lg:col-span-7">
-          <div className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 aspect-[16/10]">
-            {displayedPhoto ? <img src={displayedPhoto} alt={`${dish.title} — фото ${activePhoto + 1}`} className="w-full h-full object-cover" /> : <p className="flex h-full items-center justify-center text-sm text-slate-500">Фото не додано</p>}
-          </div>
-          {images.length > 1 && <div className="mt-3 grid grid-cols-5 gap-2" aria-label="Галерея фотографій страви">{images.map((photo, index) => <button type="button" key={`${index}-${photo.slice(0,30)}`} onClick={() => setActivePhoto(index)} className={`aspect-square overflow-hidden rounded-lg border-2 ${activePhoto === index ? 'border-brand-700' : 'border-transparent'}`} aria-label={`Показати фото ${index+1}`} aria-pressed={activePhoto === index}><img src={photo} alt="" className="h-full w-full object-cover"/></button>)}</div>}
-
-        </div>
+        <div className="lg:col-span-7">{gallery}</div>
 
         <div className="lg:col-span-5 flex flex-col gap-5">
           <div className="space-y-2">
@@ -151,35 +172,14 @@ export const DishDetailsPage: FC = () => {
             </div>
             <div className="min-w-0">
               <p className="text-xs text-slate-600 dark:text-slate-300">Рейтинг продавця</p>
-              <p className="page-subtitle break-words text-sm font-semibold">{formatRatingSummary(sellerRating)}</p>
+              <p className="page-subtitle break-words text-sm font-semibold">{sellerRating ? formatRatingSummary(sellerRating) : 'Рейтинг недоступний'}</p>
             </div>
           </div>
 
-          {user?.role === 'buyer' && user.id !== dish.ownerId && <Link to={messageLink({ dishId: dish.id, peerId: dish.ownerId })} className="inline-flex gap-2 items-center justify-center px-4 py-3 rounded-xl border border-brand-700 text-brand-700 dark:text-brand-400 text-sm font-semibold"><MessageCircle size={17}/>Написати продавцеві</Link>}
-          <div className="pt-2">
-            {isAvailable ? (
-              <Link
-                to={`/dishes/${dish.id}/book`}
-                className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-brand-700 hover:bg-brand-600 text-white font-semibold transition-colors"
-              >
-                <ShoppingBag className="w-5 h-5" />
-                Забронювати страву
-              </Link>
-            ) : (
-              <button
-                type="button"
-                disabled
-                className="w-full py-3 px-4 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 font-medium cursor-not-allowed"
-              >
-                {unavailableLabel}
-              </button>
-            )}
-          </div>
+          {actions}
         </div>
       </div>
-      <ReviewsSection key={dish.id} id="reviews" title="Відгуки покупців" reviews={reviews}
-        summary={reviews.length ? `Рейтинг страви: ${formatRatingSummary(dishRating)}` : undefined}
-        emptyMessage="Ще немає відгуків про цю страву." className="mt-10 scroll-mt-24 space-y-4"/>
+      {feedback}
     </div>
   );
-};
+}

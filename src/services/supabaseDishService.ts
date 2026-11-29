@@ -98,11 +98,20 @@ export function createSupabaseDishService(getClient: () => SupabaseClient = getS
   }
 
   return {
-    async listCatalog(page: DishPage = {}) {
-      const result = await getClient().from('catalog_dishes').select(dishSelection)
+    async listCatalog(page: DishPage = {}, signal?: AbortSignal) {
+      const query = getClient().from('catalog_dishes').select(dishSelection)
         .order('created_at', { ascending: false }).order('id').order('position', { referencedTable: 'dish_photos' })
-        .range(...pageRange(page)).overrideTypes<DishWithPhotosRow[], { merge: false }>();
+        .range(...pageRange(page));
+      const result = await (signal ? query.abortSignal(signal) : query).overrideTypes<DishWithPhotosRow[], { merge: false }>();
       return requireData(result, 'Не вдалося отримати каталог.').map(fromDishWithPhotosRow);
+    },
+
+    async getPublicById(dishId: string, signal?: AbortSignal) {
+      const query = getClient().from('catalog_dishes').select(dishSelection)
+        .eq('id', dishId).order('position', { referencedTable: 'dish_photos' });
+      const result = await (signal ? query.abortSignal(signal) : query).maybeSingle<DishWithPhotosRow>();
+      if (result.error) throw new SupabaseDishServiceError('Не вдалося отримати оголошення.', result.error);
+      return result.data ? fromDishWithPhotosRow(result.data) : null;
     },
 
     async getById(dishId: string) {

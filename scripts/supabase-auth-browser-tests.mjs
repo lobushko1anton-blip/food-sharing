@@ -36,6 +36,22 @@ const privateProfiles = new Map([...identities].map(([role]) => [role, {
   bio: `Private profile ${role}`, address: null, latitude: null, longitude: null, location_source: null, location_accuracy: null,
 }]));
 let expectedRedirect;
+let catalogRows = [];
+let heldCatalog;
+let heldDishPhoto;
+const catalogOffsets = [];
+const photoPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jkS0AAAAASUVORK5CYII=', 'base64');
+const cookId = identities.get('cook').user.id;
+function dishRow(id, title, properties = {}) {
+  return {
+    id, title, public_code: 'FS-D-000101', owner_id: cookId, description: 'Синтетичне оголошення',
+    category: 'Супи', ingredients: ['Картопля'], allergens: [], portions_available: 3, price: 42, is_free: false,
+    location: 'Харків, Сумська', pickup_address: { street: 'Сумська', locality: 'Харків' }, latitude: null, longitude: null,
+    expires_at: new Date(Date.now() + 48 * 3600 * 1000).toISOString(),
+    created_at: '2026-11-28T12:00:00Z', updated_at: '2026-11-28T12:00:00Z',
+    status: 'published', deleted_at: null, moderation_reason: null, dish_photos: [], ...properties,
+  };
+}
 const app = await createServer({
   configFile: false,
   envFile: false,
@@ -64,8 +80,48 @@ async function readJson(request) {
 
 async function simulateAuth(request, response, next) {
   const url = new URL(request.url, 'http://127.0.0.1');
-  if (!/^\/(?:auth|rest)\/v1\//.test(url.pathname)) return next();
+  if (!/^\/(?:auth|rest|storage)\/v1\//.test(url.pathname)) return next();
   try {
+    if (url.pathname === '/rest/v1/catalog_dishes') {
+      assert.equal(request.method, 'GET');
+      const id = url.searchParams.get('id');
+      const rows = catalogRows.filter(row => row.status === 'published' && !row.deleted_at);
+      if (id) return json(response, rows.filter(row => id === `eq.${row.id}`));
+      const offset = Number(url.searchParams.get('offset') ?? '0');
+      const limit = Number(url.searchParams.get('limit') ?? '100');
+      catalogOffsets.push(offset);
+      const hold = heldCatalog;
+      if (hold) {
+        heldCatalog = undefined;
+        hold.requested = true;
+        await hold.promise;
+      }
+      if (!response.destroyed) return json(response, rows.slice(offset, offset + limit));
+      return;
+    }
+    if (url.pathname === '/rest/v1/dishes') {
+      assert.fail('Public details must use the catalog view even with a signed-in user');
+    }
+    if (url.pathname === '/rest/v1/rpc/get_seller_ratings') {
+      const { p_seller_ids: ids } = await readJson(request);
+      assert.deepEqual(ids, [cookId]);
+      return json(response, [{ seller_id: cookId, seller_display_name: 'Публічний Кухар', rating: 4.5, review_count: 2 }]);
+    }
+    if (url.pathname === '/storage/v1/object/dish-photos/fixture/first.png') {
+      assert.equal(request.method, 'GET');
+      const hold = heldDishPhoto;
+      if (hold) {
+        heldDishPhoto = undefined;
+        hold.requested = true;
+        await hold.promise;
+      }
+      if (response.destroyed) return;
+      response.writeHead(200, { 'Content-Type': 'image/png' });
+      return response.end(photoPng);
+    }
+    if (url.pathname === '/storage/v1/object/dish-photos/fixture/denied.png') {
+      return json(response, { message: 'Fixture photo unavailable' }, 403);
+    }
     if (url.pathname === '/auth/v1/token' || url.pathname === '/auth/v1/signup') {
       const data = await readJson(request);
       const identity = [...identities.values()].find(entry => entry.user.email === data.email || entry.session.refresh_token === data.refresh_token);
@@ -237,6 +293,8 @@ try {
   await visible('Вхід до облікового запису', '/login');
   const original = { food_sharing_bookings_v1: '[{"id":"old-booking","userId":"local-id"}]',
     food_sharing_current_user: '{"id":"local-id","name":"Local fixture"}', food_sharing_theme: '"dark"',
+    food_sharing_dishes_v1: '[{"id":"local-dish","title":"Стара локальна страва"}]',
+    food_sharing_messages_v1: '[{"id":"local-message"}]',
     food_sharing_registered_users_v1: JSON.stringify([{ id: 'local-id', password }]) };
   await evaluate(`Object.entries(${JSON.stringify(original)}).forEach(([key,value]) => localStorage.setItem(key,value))`);
   await type({ 'login-email': 'cook@example.test', 'login-password': password }, 2);
@@ -387,6 +445,147 @@ try {
   await visible('Олена Коваль', '/profile');
   assert.deepEqual(await localData(), original);
   console.log('PASS — profile edit, PostgreSQL float rounding, manual map selection with denied geolocation, reload, partial write, account switch, and untouched local records.');
+
+  await signOut();
+  await visible('Вхід до облікового запису', '/login');
+  await navigate('/');
+  await visible('За заданими фільтрами страв не знайдено', '/');
+  await navigate('/map');
+  await visible('Поблизу немає доступних страв', '/map');
+  assert.equal(await evaluate('document.querySelectorAll("[aria-label*=\' на мапі\'][type=button]").length'), 0);
+
+  const near = dishRow('fixture-near', 'Суп на другій сторінці', {
+    latitude: 50.006, longitude: 36.229, ingredients: ['Гарбуз'],
+  });
+  const far = dishRow('fixture-far', 'Дальній суп', {
+    latitude: 50.04, longitude: 36.235, ingredients: ['Гарбуз'], allergens: ['Молочні'],
+  });
+  near.dish_photos = ['first', 'denied'].map((name, position) => ({
+    id: name, position, dish_id: near.id, storage_path: `fixture/${name}.png`,
+    uploaded_at: near.updated_at, created_at: near.created_at, removed_at: null,
+  }));
+  catalogRows = [
+    ...Array.from({ length: 100 }, (_, index) => dishRow(`fixture-row-${index}`, `Страва ${index + 1}`, { category: 'Гарніри' })),
+    far, near, dishRow('fixture-draft', 'Чужа чернетка', { status: 'draft' }),
+    dishRow('fixture-archived', 'Архівна страва', { deleted_at: near.updated_at }),
+  ];
+  catalogOffsets.length = 0;
+  await navigate('/');
+  await visible(near.title, '/');
+  assert.deepEqual([...new Set(catalogOffsets)], [0, 100]);
+  await visible('Публічний Кухар · ★ 4,5', '/');
+  await evaluate(`(() => {
+    const input = document.querySelector('input[placeholder^="Назва страви"]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Гарбуз');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await visible('2 пропозицій', '/');
+  await click('Алергени: Усі');
+  await evaluate(`[...document.querySelectorAll('label')].find(label => label.innerText.trim() === 'Молочні продукти').click()`);
+  await visible('1 пропозицій', '/');
+  await visible(near.title, '/');
+  assert.equal(await evaluate(`document.body.innerText.includes(${JSON.stringify(far.title)})`), false);
+
+  await navigate('/map');
+  await visible('2 на мапі', '/map');
+  await cdp('Browser.setPermission', { origin, setting: 'denied', permission: { name: 'geolocation' } });
+  await evaluate(`(() => {
+    const fetchFixture = window.fetch;
+    window.fetch = (url, options) => {
+      if (!String(url).startsWith('https://photon.komoot.io/reverse')) return fetchFixture(url, options);
+      const query = new URL(url).searchParams;
+      return Promise.resolve(new Response(JSON.stringify({ features: [{ geometry: {
+        coordinates: [Number(query.get('lon')), Number(query.get('lat'))] },
+        properties: { street: 'вул. Тестова', housenumber: '7', city: 'Харків' } }] })));
+    };
+  })()`);
+  await click('Знайти мене');
+  await visible('Доступ до геолокації заборонено.', '/map');
+  await visible('Вказати точку на мапі', '/map');
+  await click('Вказати точку на мапі');
+  await visible('Натисніть потрібне місце на мапі.', '/map');
+  const mapPoint = await evaluate(`(() => {
+    const map = document.querySelector('[aria-label^="Інтерактивна мапа"]');
+    map.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const bounds = map.getBoundingClientRect();
+    return { x: bounds.left + bounds.width / 2 + 3, y: bounds.top + bounds.height / 2 + 3 };
+  })()`);
+  await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...mapPoint });
+  await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...mapPoint });
+  await visible('Тестова', '/map');
+  await click('Підтвердити місцезнаходження');
+  await visible('Найближчі першими · вибрана точка', '/map');
+  const setSelect = (selector, value) => evaluate(`(() => {
+    const select = document.querySelector(${JSON.stringify(selector)});
+    select.value = ${JSON.stringify(value)};
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  assert.equal(await evaluate('document.querySelector("aside article h3").innerText'), near.title);
+  await setSelect('[aria-label="Відстань від мене"]', '1');
+  await visible('1 страв · 1 на мапі', '/map');
+  await evaluate(`document.querySelector('[aria-label^="Показати страву"]').click()`);
+  await visible('Вибрано', '/map');
+  assert.equal(await evaluate(`document.querySelector('[aria-label^="Показати страву"]').getAttribute('aria-pressed')`), 'true');
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 1, mobile: true });
+  await waitFor(() => evaluate(`[...document.querySelectorAll('[role="dialog"]')].some(dialog => dialog.offsetWidth > 0)`),
+    'selected dish dock at a mobile width');
+  assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+
+  await navigate('/dishes/fixture-draft');
+  await visible('Страву не знайдено', '/dishes/fixture-draft');
+  await navigate('/dishes/fixture-archived');
+  await visible('Страву не знайдено', '/dishes/fixture-archived');
+  await navigate('/dishes/fixture-near');
+  await visible('Бронювання ще не підключено', '/dishes/fixture-near');
+  await waitFor(() => evaluate(`Boolean(document.querySelector('img[alt$="фото 1"][src^="blob:"]')?.naturalWidth)`), 'authorized Blob photo');
+  await evaluate(`(() => {
+    const revoke = URL.revokeObjectURL.bind(URL);
+    window.fixtureRevoked = [];
+    URL.revokeObjectURL = url => { window.fixtureRevoked.push(url); revoke(url); };
+  })()`);
+  const firstUrl = await evaluate(`document.querySelector('img[alt$="фото 1"]').src`);
+  await evaluate(`document.querySelector('button[aria-label="Показати фото 2"]').click()`);
+  await waitFor(() => evaluate(`window.fixtureRevoked.includes(${JSON.stringify(firstUrl)})`), 'Blob release on photo change');
+  await waitFor(() => evaluate(`Boolean(document.querySelector('main [aria-label="Фото недоступне"]'))`), 'denied-photo placeholder');
+  await evaluate(`document.querySelector('button[aria-label="Показати фото 1"]').click()`);
+  await waitFor(() => evaluate(`Boolean(document.querySelector('img[alt$="фото 1"][src^="blob:"]')?.naturalWidth)`), 'replacement Blob photo');
+  const replacement = await evaluate(`document.querySelector('img[alt$="фото 1"]').src`);
+  await changeAccount('cook');
+  await waitFor(() => evaluate(`window.fixtureRevoked.includes(${JSON.stringify(replacement)})`), 'Blob release on account change');
+  await waitFor(() => evaluate(`Boolean(document.querySelector('img[alt$="фото 1"][src^="blob:"]')?.naturalWidth)`), 'photo under the new session');
+  const detailTime = await evaluate('performance.timeOrigin');
+  await cdp('Page.reload');
+  await waitFor(async () => {
+    try { return (await evaluate('performance.timeOrigin')) !== detailTime; } catch { return false; }
+  }, 'direct detail reload');
+  await visible(near.title, '/dishes/fixture-near');
+
+  let pending = Promise.withResolvers();
+  const delayedPhoto = { promise: pending.promise, requested: false };
+  heldDishPhoto = delayedPhoto;
+  await navigate('/dishes/fixture-near');
+  await waitFor(() => delayedPhoto.requested, 'delayed Storage request starts');
+  await changeAccount('moderator');
+  pending.resolve();
+  await visible('Бронювання ще не підключено', '/dishes/fixture-near');
+  await navigate('/dishes/fixture-draft');
+  await visible('Страву не знайдено', '/dishes/fixture-draft');
+
+  pending = Promise.withResolvers();
+  const delayedCatalog = { promise: pending.promise, requested: false };
+  heldCatalog = delayedCatalog;
+  await navigate('/');
+  await waitFor(() => delayedCatalog.requested, 'delayed catalog request starts');
+  catalogRows = [];
+  await changeAccount('buyer');
+  await visible('За заданими фільтрами страв не знайдено', '/');
+  pending.resolve();
+  await evaluate('new Promise(resolve => setTimeout(resolve, 150))');
+  assert.equal(await evaluate(`document.body.innerText.includes(${JSON.stringify(near.title)})`), false);
+  assert.deepEqual(await localData(), original);
+  assert.equal(await evaluate(`Object.keys(sessionStorage).some(key => key.startsWith('food_sharing_map_session_v1'))`), false);
+  console.log('PASS — public pagination, catalog filters, denied GPS and manual map selection, pins and radius, direct details, draft isolation, private photo access and Blob cleanup, stale requests, and browser storage isolation.');
 } finally {
   for (const hold of heldProfiles.values()) hold.release();
   heldProfileWrite?.release();
