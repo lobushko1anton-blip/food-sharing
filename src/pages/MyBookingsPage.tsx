@@ -148,6 +148,8 @@ export function MyBookingsView({ bookings, hasReview, cancel, pendingId, renderC
           {filteredBookings.map((booking) => {
             const chatLink = messageLink({ bookingId: booking.id });
             const reviewed = hasReview(booking.id);
+            const reviewHref = accountId ? `/review/${encodeURIComponent(booking.id)}`
+              : reviewed ? `/dishes/${booking.dishId}` : `/review/${booking.id}`;
             const selected = booking.id === selectedBookingId;
             return <BookingCard key={booking.id} booking={booking} variant="buyer" selected={selected} cover={renderCover?.(booking)} server={Boolean(accountId)}
               highlighted={selected && bookingFocus.highlighted} cardRef={selected ? bookingFocus.target : undefined}
@@ -155,7 +157,7 @@ export function MyBookingsView({ bookings, hasReview, cancel, pendingId, renderC
                 <Link to={`/dishes/${booking.dishId}`} className={bookingPrimaryActionClass}><Eye size={16}/> Переглянути</Link>
                 <Link to={chatLink} className={bookingPrimaryActionClass}><MessageCircle size={16}/> Написати продавцю</Link>
                 {booking.status === 'active' ? <button type="button" onClick={() => void handleCancel(booking.id)} disabled={Boolean(pendingId)} className="flex min-h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#d42323]/55 bg-white px-2 py-2 text-sm font-semibold text-[#b91c1c] hover:bg-red-50 dark:bg-[#381f28] dark:text-red-200"><XCircle size={16}/> {pendingId === booking.id ? 'Скасовуємо…' : 'Скасувати'}</button>
-                  : booking.status === 'received' ? <Link to={reviewed ? `/dishes/${booking.dishId}` : `/review/${booking.id}`} className={bookingSecondaryActionClass}><Star size={16}/> {reviewed === undefined ? 'Відгук' : reviewed ? 'Переглянути відгук' : 'Залишити відгук'}</Link>
+                  : booking.status === 'received' ? <Link to={reviewHref} className={bookingSecondaryActionClass}><Star size={16}/> {reviewed === undefined ? 'Відгук' : reviewed ? 'Переглянути відгук' : 'Залишити відгук'}</Link>
                   : <span aria-label="Заявку скасовано" className="flex min-h-10 w-full items-center justify-center rounded-xl border border-brand-700/25 px-2 py-2 text-sm opacity-60">Заявку скасовано</span>}
               </>}/>;
           })}

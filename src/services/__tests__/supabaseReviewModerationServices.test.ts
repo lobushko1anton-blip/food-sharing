@@ -168,6 +168,20 @@ describe('Supabase review service', () => {
     client.from.mockReturnValue(query([review]));
     await expect(reviews.listMyReviews('written')).rejects.toMatchObject({ code: 'account_changed', outcomeUnknown: false });
   });
+
+  it('pins writes to the expected buyer and aborts a superseded review request', async () => {
+    const controller = new AbortController();
+    const rpc = query(review);
+    client.rpc.mockReturnValue(rpc);
+    await expect(reviews.createReview(input, { accountId: cook })).rejects.toMatchObject({ code: 'account_changed' });
+    expect(client.rpc).not.toHaveBeenCalled();
+    await reviews.createReview(input, { accountId: buyer, signal: controller.signal });
+    expect(rpc.abortSignal).toHaveBeenCalledWith(controller.signal);
+    controller.abort();
+    await expect(reviews.getReviewForBooking(review.booking_id, { accountId: buyer, signal: controller.signal }))
+      .rejects.toMatchObject({ name: 'AbortError' });
+    expect(client.from).not.toHaveBeenCalled();
+  });
 });
 
 describe('Supabase moderation service', () => {

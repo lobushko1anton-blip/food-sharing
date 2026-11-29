@@ -147,7 +147,8 @@ export function createReviewModerationRequest(getClient: () => SupabaseClient = 
   }
 
   return {
-    publicRequest: <T>(run: (context: RequestContext<string | null>) => Promise<T>) => request(run, { allowGuest: true }),
+    publicRequest: <T>(run: (context: RequestContext<string | null>) => Promise<T>, signal?: AbortSignal) =>
+      request(run, { allowGuest: true, signal }),
     signedRequest: <T>(run: (context: RequestContext<string>) => Promise<T>, options?: RequestOptions) =>
       request(context => {
         // Only a captured authenticated account can enter the signed callback.

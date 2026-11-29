@@ -54,6 +54,11 @@ let heldProfileActivity;
 let heldReviewPage;
 let failReviewOffset;
 const profileReviewReads = [];
+let reviewFeed;
+let loseReviewReply = false;
+let heldReviewLookup;
+const reviewWrites = [];
+const publicReviewOffsets = [];
 const bookingRows = new Map();
 const bookingWrites = [];
 const bookingOffsets = [];
@@ -120,7 +125,7 @@ const app = await createServer({
         Storage.prototype.getItem = function(key) {
           if (['food_sharing_moderation_v1', 'food_sharing_dishes_v1', 'food_sharing_current_user',
             'food_sharing_registered_users_v1', 'food_sharing_messages_v1', 'food_sharing_bookings_v1',
-            'food_sharing_notifications_v1'].includes(key)) {
+            'food_sharing_notifications_v1', 'food_sharing_reviews_v1'].includes(key)) {
             window.localModerationReads.push(key);
           }
           return get.call(this, key);
@@ -171,8 +176,28 @@ async function simulateAuth(request, response, next) {
     if (url.pathname === '/rest/v1/rpc/get_seller_ratings') {
       const { p_seller_ids: ids } = await readJson(request);
       assert.deepEqual(ids, [cookId]);
+      if (reviewFeed) {
+        const visible = reviewFeed.filter(row => !row.hidden_at && row.seller_id === cookId);
+        return json(response, [{ seller_id: cookId, seller_display_name: 'Публічний Кухар',
+          rating: visible.length ? visible.reduce((sum, row) => sum + row.rating, 0) / visible.length : null, review_count: visible.length }]);
+      }
       return json(response, [{ seller_id: cookId, seller_display_name: 'Публічний Кухар',
         ...(profileActivityFixture?.rating ?? { rating: 4.5, review_count: 2 }) }]);
+    }
+    if (url.pathname === '/rest/v1/dish_reviews' || url.pathname === '/rest/v1/dish_ratings') {
+      const dish = catalogRows.find(row => isCatalogDish(row) && 'eq.' + row.id === url.searchParams.get('dish_id'));
+      if (!dish) return json(response, []);
+      const rows = (reviewFeed ?? []).filter(row => row.dish_id === dish.id && !row.hidden_at)
+        .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? '') || a.id.localeCompare(b.id));
+      if (url.pathname.endsWith('dish_ratings')) return json(response, [{
+        dish_id: dish.id, review_count: rows.length,
+        rating: rows.length ? rows.reduce((sum, row) => sum + row.rating, 0) / rows.length : null,
+      }]);
+      assert.equal(url.searchParams.get('order'), 'created_at.desc.nullslast,id.asc');
+      const offset = Number(url.searchParams.get('offset'));
+      publicReviewOffsets.push([dish.id, offset]);
+      return json(response, rows.slice(offset, offset + Number(url.searchParams.get('limit')))
+        .map(({ buyer_id, seller_id, booking_id, hidden_at, ...publicRow }) => publicRow));
     }
     const mapPhoto = /^\/storage\/v1\/object\/dish-photos\/fixture\/(map-cover|map-replacement|map-denied)\.png$/.exec(url.pathname)?.[1];
     if (mapPhoto) {
@@ -438,16 +463,28 @@ async function simulateAuth(request, response, next) {
         assert.equal(url.searchParams.get(party), `eq.${user.id}`);
         if (request.method === 'HEAD') {
           assert.equal(role, 'buyer');
-          return profileCount(request, response, profileActivityFixture?.written ?? 0);
+          return profileCount(request, response, reviewFeed ? reviewFeed.filter(row => row.buyer_id === user.id).length : profileActivityFixture?.written ?? 0);
         }
         assert.equal(request.method, 'GET');
+        const booking = url.searchParams.get('booking_id');
+        if (booking) {
+          const row = reviewFeed?.find(row => row.buyer_id === user.id && 'eq.' + row.booking_id === booking);
+          if (heldReviewLookup && !heldReviewLookup.requested) {
+            heldReviewLookup.requested = true;
+            await heldReviewLookup.promise;
+          }
+          if (!response.destroyed) return json(response, row ? [row] : []);
+          return;
+        }
         const offset = Number(url.searchParams.get('offset'));
         const limit = Number(url.searchParams.get('limit'));
         assert.ok(limit === 100 || limit === (offset === 0 ? 7 : 51));
         assert.equal(url.searchParams.get('order'), 'created_at.desc.nullslast,id.asc');
         if (role === 'cook') assert.equal(url.searchParams.get('hidden_at'), 'is.null');
         if (profileActivityFixture) profileReviewReads.push({ role, offset });
-        let rows = profileActivityFixture?.reviews[role] ?? [];
+        let rows = reviewFeed ? reviewFeed.filter(row => row[party] === user.id)
+          .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? '') || a.id.localeCompare(b.id))
+          : profileActivityFixture?.reviews[role] ?? [];
         if (role === 'cook') rows = rows.filter(review => !review.hidden_at);
         const page = rows.slice(offset, offset + limit);
         if (role === 'buyer' && offset === failReviewOffset) {
@@ -461,6 +498,29 @@ async function simulateAuth(request, response, next) {
         }
         if (!response.destroyed) return json(response, page);
         return;
+      }
+      case '/rest/v1/rpc/create_review': {
+        const input = await readJson(request);
+        const booking = bookingRows.get(input.p_booking_id);
+        if (role !== 'buyer' || booking?.buyer_id !== user.id) return json(response, { code: '42501', message: 'Booking is unavailable for review' }, 403);
+        if (booking.status !== 'received') return json(response, { code: '23514', message: 'Only received bookings can be reviewed' }, 400);
+        assert.deepEqual(Object.keys(input).sort(), ['p_body', 'p_booking_id', 'p_freshness', 'p_quality']);
+        reviewWrites.push(input);
+        const existing = reviewFeed.find(row => row.booking_id === booking.id);
+        if (existing) return existing.quality === input.p_quality && existing.freshness === input.p_freshness && existing.body === input.p_body
+          ? json(response, existing) : json(response, { code: '23505', message: 'This booking already has a different review' }, 409);
+        const row = { id: 'synthetic-new-review', booking_id: booking.id, dish_id: booking.dish_id, buyer_id: booking.buyer_id,
+          seller_id: booking.seller_id, buyer_name: 'Публічний покупець', body: input.p_body, quality: input.p_quality,
+          freshness: input.p_freshness, rating: (input.p_quality + input.p_freshness) / 2,
+          created_at: new Date().toISOString(), updated_at: new Date().toISOString(), hidden_at: null };
+        reviewFeed.push(row);
+        noticeRows.push({ id: 'notice-synthetic-new-review', recipient_id: row.seller_id, kind: 'review',
+          title: 'Новий відгук', body: 'Публічний покупець оцінив страву.', event_key: 'review:' + row.id,
+          dish_id: row.dish_id, booking_id: booking.id, dish_title: booking.dish_title, booking_reference: booking.reference,
+          conversation_id: null, message_id: null, conversation: null, created_at: row.created_at, updated_at: row.updated_at,
+          is_read: false, read_at: null, booking, dish: catalogRows.find(dish => dish.id === row.dish_id) ?? null });
+        if (loseReviewReply) { loseReviewReply = false; return json(response, { message: 'Fixture response lost after saving' }, 502); }
+        return json(response, row);
       }
       case '/rest/v1/moderation_decisions': {
         assert.equal(role, 'moderator');
@@ -788,6 +848,7 @@ try {
     food_sharing_dishes_v1: '[{"id":"local-dish","title":"Стара локальна страва"}]',
     food_sharing_messages_v1: '[{"id":"local-message"}]',
     food_sharing_notifications_v1: '[{"id":"local-notice","title":"Старе локальне сповіщення"}]',
+    food_sharing_reviews_v1: '[{"id":"local-review","text":"Старий локальний відгук"}]',
     food_sharing_registered_users_v1: JSON.stringify([{ id: 'local-id', password }]) };
   await evaluate(`Object.entries(${JSON.stringify(original)}).forEach(([key,value]) => localStorage.setItem(key,value))`);
   await type({ 'login-email': 'cook@example.test', 'login-password': password }, 2);
@@ -1879,7 +1940,7 @@ try {
   await noticeCount(4);
   assert.deepEqual(expirationRefreshes, [cookId]);
   assert.equal(await evaluate(`Boolean(document.querySelector('main a[href="/my-dishes/${chatDish.id}/edit"]'))`), true);
-  assert.equal(await evaluate(`Boolean(document.querySelector('main a[href="/dishes/${chatDish.id}"]'))`), true);
+  assert.equal(await evaluate(`Boolean(document.querySelector('main a[href="/dishes/${chatDish.id}#reviews"]'))`), true);
   assert.equal(await evaluate(`Boolean(document.querySelector('main a[href="/orders?bookingId=test-review-booking"]'))`), true);
   await click('Модерація');
   await waitFor(async () => (await noticeTitles()).join() === 'Синтетичне рішення модерації', 'moderation notification filter');
@@ -1906,6 +1967,116 @@ try {
   await navigate('/notifications');
   await visible('Вхід до облікового запису', '/login');
   console.log('PASS — notifications empty and error states, pagination with ties, exact unread totals, filters, single retry and bulk mark, deep links, role menus, F5, account change, logout and local storage isolation.');
+
+  reviewFeed = [];
+  const reviewPath = '/review/' + readyToReceive.id;
+  const reviewedDishPath = '/dishes/' + receivedDish.id;
+  const historyDish = dishRow('public-review-history', 'Страва з історією відгуків');
+  catalogRows = [receivedDish, historyDish];
+  await navigate(reviewedDishPath + '#reviews');
+  await visible('Ще немає відгуків про цю страву.', reviewedDishPath);
+  await visible('Ще немає оцінок', reviewedDishPath);
+  assert.equal(await evaluate('document.activeElement.id'), 'reviews');
+  await navigate(reviewPath);
+  await visible('Вхід до облікового запису', '/login');
+  await type({ 'login-email': 'buyer@example.test', 'login-password': password });
+  await visible('Залишити відгук', reviewPath);
+  await navigate('/review/' + tooLate.id);
+  await visible('Відгук можна залишити після отримання страви.', '/review/' + tooLate.id);
+  for (const [role, bookingId, status] of [
+    ['buyer', tooLate.id, 400], ['buyer-alt', readyToReceive.id, 403], ['cook', readyToReceive.id, 403],
+  ]) {
+    const response = await rpc(identities.get(role), 'create_review', {
+      p_booking_id: bookingId, p_quality: 5, p_freshness: 5, p_body: 'Недопустимий відгук',
+    });
+    assert.equal(response.status, status);
+    await response.json();
+  }
+  await navigate('/my-bookings?bookingId=' + readyToReceive.id);
+  await visible(readyToReceive.reference, '/my-bookings');
+  await evaluate(`document.querySelector('main a[href="${reviewPath}"]').click()`);
+  await visible('Залишити відгук', reviewPath);
+  await click('Опублікувати відгук');
+  await visible('Напишіть коментар до 1000 символів.', reviewPath);
+  assert.equal(reviewWrites.length, 0);
+  await evaluate(`document.querySelector('[aria-label="Якість страви: 4 з 5"]').click();
+    document.querySelector('[aria-label="Свіжість страви: 3 з 5"]').click();`);
+  await type({ 'review-comment': '  Відгук після втрати відповіді  ' }, 0);
+  loseReviewReply = true;
+  await evaluate(`for (let index = 0; index < 2; index++) document.querySelector('main button[type="submit"]').click()`);
+  await visible('Повторити публікацію', reviewPath);
+  assert.equal(reviewWrites.length, 1);
+  assert.equal(await evaluate(`document.querySelector('#review-comment').disabled`), true);
+  await click('Повторити публікацію');
+  await visible('Відгук збережено.', reviewedDishPath);
+  await visible('Рейтинг страви: ★ 3,5 · 1 відгук', reviewedDishPath);
+  await visible('Якість: 4 · Свіжість: 3', reviewedDishPath);
+  assert.equal(await evaluate(`location.hash === '#reviews' && document.activeElement.id === 'reviews'`), true);
+  assert.equal(reviewFeed.length, 1);
+  assert.deepEqual(reviewWrites[0], reviewWrites[1]);
+  assert.equal(noticeRows.filter(row => row.event_key === 'review:' + reviewFeed[0].id).length, 1);
+  await navigate('/profile');
+  await visible('Відгук після втрати відповіді', '/profile');
+  await navigate('/my-bookings?bookingId=' + readyToReceive.id);
+  await visible('Переглянути відгук', '/my-bookings');
+  await evaluate(`document.querySelector('main a[href="${reviewPath}"]').click()`);
+  await visible('Відгук для цього бронювання вже існує.', reviewPath);
+  const reviewPageTime = await evaluate('performance.timeOrigin');
+  await cdp('Page.reload');
+  await waitFor(async () => {
+    try { return (await evaluate('performance.timeOrigin')) !== reviewPageTime; } catch { return false; }
+  }, 'written review reload');
+  await visible('Відгук після втрати відповіді', reviewPath);
+  const delayedReview = Promise.withResolvers();
+  heldReviewLookup = { ...delayedReview, requested: false, release: delayedReview.resolve };
+  await navigate(reviewPath);
+  await waitFor(() => heldReviewLookup.requested, 'previous account has a review read in progress');
+  await changeAccount('buyer-alt');
+  await visible('Бронювання не знайдено або недоступне.', reviewPath);
+  heldReviewLookup.release();
+  assert.equal(await evaluate(`document.body.innerText.includes('Відгук після втрати відповіді')`), false);
+  await changeAccount('cook');
+  await visible('Доступ обмежено', reviewPath);
+  await navigate('/notifications');
+  await visible('Новий відгук', '/notifications');
+  await noticeAction('Новий відгук', 'Переглянути страву', 'a');
+  await visible('Відгук після втрати відповіді', reviewedDishPath);
+  assert.equal(await evaluate('location.hash'), '#reviews');
+  receivedDish.deleted_at = new Date().toISOString();
+  await navigate('/profile');
+  await visible('Відгук після втрати відповіді', '/profile');
+  await visible('Отримано відгуків: 1', '/profile');
+  await changeAccount('buyer');
+  await navigate(reviewPath);
+  await visible('Відгук після втрати відповіді', reviewPath);
+  assert.equal(await evaluate(`Boolean(document.querySelector('main a[href$="#reviews"]'))`), false);
+  await signOut();
+  await visible('Вхід до облікового запису', '/login');
+  await navigate(reviewedDishPath + '#reviews');
+  await visible('Страву не знайдено', reviewedDishPath);
+
+  const noDate = 61;
+  for (let index = 0; index <= noDate + 1; index++) {
+    const label = String(index).padStart(2, '0');
+    reviewFeed.push({ ...reviewFeed[0], id: 'history-' + label, dish_id: historyDish.id, body: 'Публічний відгук №' + label,
+      created_at: index === noDate ? null : '2026-11-28T12:00:00.123456+00:00',
+      hidden_at: index === noDate + 1 ? new Date().toISOString() : null });
+  }
+  const historyDishPath = '/dishes/' + historyDish.id;
+  await navigate(historyDishPath + '#reviews');
+  await visible('Відгуки покупців (62)', historyDishPath);
+  assert.equal(await evaluate(`document.querySelectorAll('#reviews article').length`), 6);
+  assert.equal(await evaluate(`document.querySelector('#reviews article time').dateTime`), '2026-11-28T12:00:00.123456+00:00');
+  await click('Показати всі відгуки (62)');
+  await visible('Публічний відгук №61', historyDishPath);
+  assert.equal(await evaluate(`document.querySelectorAll('#reviews article').length`), 62);
+  assert.equal(await evaluate(`document.body.innerText.includes('Публічний відгук №62')`), false);
+  assert.deepEqual(publicReviewOffsets.filter(([id]) => id === historyDish.id).map(([, offset]) => offset), [0, 6, 56]);
+  await click('Згорнути');
+  assert.equal(await evaluate(`document.querySelectorAll('#reviews article').length`), 6);
+  assert.deepEqual(await evaluate('window.localModerationReads'), []);
+  assert.deepEqual(await localData(), original);
+  console.log('PASS — reviews shared form, buyer and booking eligibility, idempotent retry, public and private views, ratings, profile history, notices, paging, F5, archive and account isolation.');
 } finally {
   for (const hold of heldProfiles.values()) hold.release();
   heldProfileWrite?.release();
@@ -1916,6 +2087,7 @@ try {
   heldModerationRead?.release();
   heldChatHistory?.release();
   heldNoticeRead?.release();
+  heldReviewLookup?.release();
   socket?.close();
   browser?.kill();
   await app.close();

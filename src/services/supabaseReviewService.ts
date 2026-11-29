@@ -12,13 +12,14 @@ export type { SupabaseDishRating, SupabasePublicReview, SupabaseReview, Supabase
 export { SupabaseReviewModerationError } from './supabaseReviewModerationRequest';
 
 export type SupabaseReviewInput = Readonly<{ bookingId: string; quality: number; freshness: number; text: string }>;
+type ReviewRequestOptions = { accountId?: string; signal?: AbortSignal };
 
 export function createSupabaseReviewService(getClient?: () => SupabaseClient) {
   const { publicRequest, signedRequest } = createReviewModerationRequest(getClient);
 
   return {
     // The booking is the server's idempotency key. After an uncertain response, resend the same input.
-    async createReview({ bookingId, quality, freshness, text }: SupabaseReviewInput) {
+    async createReview({ bookingId, quality, freshness, text }: SupabaseReviewInput, options: ReviewRequestOptions = {}) {
       requireId(bookingId);
       const body = text.trim();
       if (![quality, freshness].every(score => Number.isInteger(score) && score >= 1 && score <= 5)
@@ -26,30 +27,38 @@ export function createSupabaseReviewService(getClient?: () => SupabaseClient) {
         throw new SupabaseReviewModerationError('invalid_input');
       }
       return signedRequest(async ({ client, query }) => {
-        const result = await query(() => client.rpc('create_review', {
-          p_booking_id: bookingId, p_quality: quality, p_freshness: freshness, p_body: body,
-        }).single<ReviewRow>(), true);
+        const result = await query(() => {
+          const request = client.rpc('create_review', {
+            p_booking_id: bookingId, p_quality: quality, p_freshness: freshness, p_body: body,
+          });
+          return (options.signal ? request.abortSignal(options.signal) : request).single<ReviewRow>();
+        }, true);
         return fromReviewRow(requireResult(result, true));
-      }, { write: true });
+      }, { ...options, write: true });
     },
 
-    async listDishReviews(dishId: string, page: ReviewModerationPage = {}) {
+    async listDishReviews(dishId: string, page: ReviewModerationPage = {}, signal?: AbortSignal) {
       requireId(dishId);
       const range = pageRange(page);
       return publicRequest(async ({ client, query }) => {
-        const rows = await query(() => client.from('dish_reviews').select('*').eq('dish_id', dishId)
-          .order('created_at', { ascending: false, nullsFirst: false }).order('id').range(...range)
-          .overrideTypes<PublicReviewRow[], { merge: false }>());
+        const rows = await query(() => {
+          const request = client.from('dish_reviews').select('*').eq('dish_id', dishId)
+            .order('created_at', { ascending: false, nullsFirst: false }).order('id').range(...range);
+          return (signal ? request.abortSignal(signal) : request).overrideTypes<PublicReviewRow[], { merge: false }>();
+        });
         return requireResult(rows).map(fromPublicReviewRow);
-      });
+      }, signal);
     },
 
-    async getDishRating(dishId: string) {
+    async getDishRating(dishId: string, signal?: AbortSignal) {
       requireId(dishId);
       return publicRequest(async ({ client, query }) => {
-        const row = await query(() => client.from('dish_ratings').select('*').eq('dish_id', dishId).maybeSingle<DishRatingRow>());
+        const row = await query(() => {
+          const request = client.from('dish_ratings').select('*').eq('dish_id', dishId);
+          return (signal ? request.abortSignal(signal) : request).maybeSingle<DishRatingRow>();
+        });
         return row ? fromDishRatingRow(row) : null;
-      });
+      }, signal);
     },
 
     async getSellerRatings(sellerIds: readonly string[], signal?: AbortSignal): Promise<ReadonlyMap<string, SupabaseSellerRating>> {
@@ -65,20 +74,22 @@ export function createSupabaseReviewService(getClient?: () => SupabaseClient) {
         });
         if (!Array.isArray(rows)) throw new SupabaseReviewModerationError('unexpected_error');
         return new Map(rows.map(row => [row.seller_id, fromSellerRatingRow(row)]));
-      });
+      }, signal);
     },
 
-    async getReviewForBooking(bookingId: string) {
+    async getReviewForBooking(bookingId: string, options: ReviewRequestOptions = {}) {
       requireId(bookingId);
       return signedRequest(async ({ client, accountId, query }) => {
-        const row = await query(() => client.from('reviews').select('*').eq('booking_id', bookingId)
-          .eq('buyer_id', accountId).maybeSingle<ReviewRow>());
+        const row = await query(() => {
+          const request = client.from('reviews').select('*').eq('booking_id', bookingId).eq('buyer_id', accountId);
+          return (options.signal ? request.abortSignal(options.signal) : request).maybeSingle<ReviewRow>();
+        });
         return row ? fromReviewRow(row) : null;
-      });
+      }, options);
     },
 
     async listMyReviews(direction: 'written' | 'received', page: ReviewModerationPage = {},
-      options: { accountId?: string; signal?: AbortSignal } = {}) {
+      options: ReviewRequestOptions = {}) {
       if (direction !== 'written' && direction !== 'received') throw new SupabaseReviewModerationError('invalid_input');
       const range = pageRange(page);
       const participant = direction === 'written' ? 'buyer_id' : 'seller_id';

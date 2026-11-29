@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { Route, Routes } from 'react-router-dom';
 import { StaticRouter } from 'react-router-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ReviewForm } from '../../components/reviews/ReviewForm';
 import { AuthProvider } from '../../context/AuthContext';
 import { MOCK_DISHES } from '../../data/mockDishes';
 import { authService } from '../../services/authService';
@@ -44,6 +45,18 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('відгуки у профілі й деталях страви', () => {
+  it('зберігає поля локальної форми й початкові оцінки', () => {
+    const html = renderToStaticMarkup(<StaticRouter location="/review/one">
+      <ReviewForm dishTitle={first.title} error="" onSubmit={vi.fn()} />
+    </StaticRouter>);
+    expect(html).toContain('← Мої бронювання');
+    expect(html).toContain('Опублікувати відгук');
+    expect(html).toMatch(/maxlength="1000"/i);
+    expect(html).toContain('aria-label="Якість страви: 5 з 5" aria-pressed="true"');
+    expect(html).toContain('aria-label="Свіжість страви: 5 з 5" aria-pressed="true"');
+    expect(html).not.toContain('disabled=""');
+  });
+
   it.each([0, 1, 6, 7, 120])('показує до шести відгуків із %i, зберігаючи загальну кількість', count => {
     const list = Array.from({ length: count }, (_, index) => review(index));
     setReviews(list);

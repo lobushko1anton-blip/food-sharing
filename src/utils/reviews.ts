@@ -29,7 +29,7 @@ export function formatRatingSummary({ rating, count }: RatingSummary): string {
 
 function reviewTimestamp(value?: string | null): number | null {
   if (typeof value !== 'string') return null;
-  const parts = /^(\d{4}-\d{2}-(\d{2}))T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.exec(value);
+  const parts = /^(\d{4}-\d{2}-(\d{2}))T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})$/.exec(value);
   if (!parts || new Date(`${parts[1]}T00:00:00Z`).getUTCDate() !== Number(parts[2])) return null;
   const timestamp = Date.parse(value);
   return Number.isFinite(timestamp) ? timestamp : null;

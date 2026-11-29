@@ -6,13 +6,15 @@ import { formatRating, formatReviewDate, reviewScore } from '../../utils/reviews
 const defaultVisibleCount = 6;
 const controlClass = 'text-sm font-semibold text-brand-700 underline underline-offset-2 dark:text-brand-400';
 
-function ReviewCard({ review, showDishLink }: { review: Review; showDishLink: boolean }) {
+type DisplayReview = Pick<Review, 'id' | 'dishId' | 'buyerName' | 'quality' | 'freshness' | 'text' | 'createdAt'> & { rating?: number };
+
+export function ReviewCard({ review, showDishLink = false }: { review: DisplayReview; showDishLink?: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
   const textRef = useRef<HTMLParagraphElement>(null);
   const textId = useId();
   const date = formatReviewDate(review.createdAt);
-  const score = reviewScore(review);
+  const score = review.rating ?? reviewScore(review);
 
   useEffect(() => {
     const paragraph = textRef.current;
@@ -64,9 +66,9 @@ export type ReviewHistoryControls = {
   onToggle: () => void; onRetry: () => void;
 };
 
-export function ReviewsSection({ reviews, title, emptyMessage, className, id, showDishLink = false, summary, history }: {
-  reviews: readonly Review[]; title: string; emptyMessage: string; className: string; id?: string;
-  showDishLink?: boolean; summary?: string; history?: ReviewHistoryControls;
+export function ReviewsSection({ reviews, title, emptyMessage, className, id, showDishLink = false, summary, history, totalCount }: {
+  reviews: readonly DisplayReview[]; title: string; emptyMessage: string; className: string; id?: string;
+  showDishLink?: boolean; summary?: string; history?: ReviewHistoryControls; totalCount?: number;
 }) {
   const [localExpanded, setLocalExpanded] = useState(false);
   const expanded = history?.expanded ?? localExpanded;
@@ -74,19 +76,20 @@ export function ReviewsSection({ reviews, title, emptyMessage, className, id, sh
   const listId = useId();
   const hasMore = reviews.length > defaultVisibleCount || history?.hasMore || history?.expanded;
   const visible = expanded ? reviews : reviews.slice(0, defaultVisibleCount);
+  const count = totalCount ?? reviews.length;
 
   return <section id={id} tabIndex={id ? -1 : undefined} aria-labelledby={headingId} className={className}>
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="min-w-0">
         <h2 id={headingId} className={showDishLink ? 'text-xl font-semibold' : 'text-2xl font-semibold'}>
-          {title}{!showDishLink && ` (${reviews.length})`}
+          {title}{!showDishLink && ` (${count})`}
         </h2>
         {summary && <p className="page-subtitle mt-1 text-sm">{summary}</p>}
       </div>
       {hasMore && <button type="button" onClick={history?.onToggle ?? (() => setLocalExpanded(current => !current))}
         aria-controls={listId} aria-expanded={expanded}
         className="min-h-10 rounded-xl border border-brand-700/50 bg-white px-3 py-2 text-sm font-semibold text-brand-700 dark:bg-slate-800 dark:text-brand-400">
-        {expanded ? 'Згорнути' : `Показати всі відгуки${showDishLink ? '' : ` (${reviews.length})`}`}
+        {expanded ? 'Згорнути' : `Показати всі відгуки${showDishLink ? '' : ` (${count})`}`}
       </button>}
     </div>
     {visible.length ? <div id={listId} className="grid items-start gap-3 sm:grid-cols-2">

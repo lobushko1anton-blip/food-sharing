@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { lazy, Suspense, useCallback, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { DishReadError } from '../components/dishes/DishReadStatus';
 import { SupabaseDishImage } from '../components/dishes/SupabaseDishImage';
@@ -7,6 +7,9 @@ import { useAuth } from '../context/AuthContext';
 import type { SupabaseDishWithPhotos } from '../services/supabaseDishService';
 import { loadPublicDishSellers, publicDishPhotos, toPublicDish } from '../services/supabasePublicCatalog';
 import { DishBookingLink, DishDetailsView, DishMessageLink, DishUnavailable } from './DishDetailsPage';
+
+const SupabaseDishReviews = lazy(() => import('../components/reviews/SupabaseDishReviews')
+  .then(module => ({ default: module.SupabaseDishReviews })));
 
 export function SupabaseDishDetailsPage() {
   const { id } = useParams<{ id: string }>();
@@ -38,6 +41,9 @@ function PublicDishDetails({ id }: { id: string }) {
       {user?.role === 'buyer' && user.id !== row.ownerId && <DishMessageLink dishId={row.id} ownerId={row.ownerId} />}
       <div className="pt-2"><DishBookingLink id={row.id} /></div>
     </>}
+    feedback={<Suspense fallback={<p role="status" className="panel">Завантажуємо відгуки…</p>}>
+      <SupabaseDishReviews key={user?.id ?? 'guest'} dishId={row.id} />
+    </Suspense>}
   />;
 }
 

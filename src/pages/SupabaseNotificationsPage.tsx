@@ -35,10 +35,12 @@ function toEntry(row: SupabaseNotification, role: UserRole): NoticeEntry {
         action: dishHref ? 'Переглянути страву' : 'До моїх страв' };
     case 'expiration':
       return { ...entry, href: dishHref, action: 'Переглянути страву' };
-    case 'review':
+    case 'review': {
+      const reviewHref = row.publicDishHref ? `${row.publicDishHref}#reviews` : undefined;
       return bookingHref
-        ? { ...entry, href: bookingHref, action: 'Перейти до заявки', dishHref: row.publicDishHref }
-        : { ...entry, href: row.publicDishHref, action: 'Переглянути страву' };
+        ? { ...entry, href: bookingHref, action: 'Перейти до заявки', dishHref: reviewHref }
+        : { ...entry, href: reviewHref, action: 'Переглянути страву' };
+    }
     default:
       return entry;
   }
