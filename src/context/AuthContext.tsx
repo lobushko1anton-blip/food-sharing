@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { authService } from '../services/authService';
-import type { SupabaseAuthState, supabaseAuthService } from '../services/supabaseAuthService';
+import type { ProfileSaveResult, SupabaseAuthState, supabaseAuthService } from '../services/supabaseAuthService';
 import type { ProfileInput, RegisterPayload, User } from '../types/user';
 import { authCallbackPath } from '../utils/authNavigation';
 
@@ -13,14 +13,15 @@ type AuthResult = { status: 'success' } | { status: 'error'; message: string; co
 type RegistrationResult = AuthResult | { status: 'confirmation_required' };
 
 type AuthContextValue = AuthState & {
-  mode: DataMode;
   logoutError: string | null;
   login: (email: string, password: string) => Promise<AuthResult>;
   register: (payload: RegisterPayload) => Promise<RegistrationResult>;
   logout: () => Promise<AuthResult>;
-  updateProfile: (input: ProfileInput) => boolean;
   retrySession: () => void;
-};
+} & (
+  | { mode: 'local'; updateProfile: (input: ProfileInput) => boolean }
+  | { mode: 'supabase'; updateProfile: (input: ProfileInput) => Promise<ProfileSaveResult> }
+);
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 const loading: AuthState = { status: 'loading', user: null };
@@ -81,6 +82,13 @@ function SupabaseAuthProvider({ children }: { children: ReactNode }) {
   const pendingLogout = useRef<Promise<AuthResult> | null>(null);
   const [subscription, setSubscription] = useState(0);
   const revision = useRef(0);
+  const activeAccount = useRef<string | null>(null);
+  const pendingProfileSave = useRef<AbortController | null>(null);
+
+  function cancelProfileSave() {
+    pendingProfileSave.current?.abort();
+    pendingProfileSave.current = null;
+  }
 
   useEffect(() => {
     const current = ++revision.current;
@@ -89,7 +97,12 @@ function SupabaseAuthProvider({ children }: { children: ReactNode }) {
       if (revision.current !== current) return;
       service.current = supabaseAuthService;
       unsubscribe = supabaseAuthService.subscribe(next => {
-        if (revision.current === current) setState(fromSupabaseState(next));
+        if (revision.current !== current) return;
+        const session = fromSupabaseState(next);
+        const accountId = session.user?.id ?? null;
+        if (accountId !== activeAccount.current) cancelProfileSave();
+        activeAccount.current = accountId;
+        setState(session);
       });
     }).catch(() => {
       if (revision.current === current) setState({ ...moduleLoadError, user: null });
@@ -97,11 +110,14 @@ function SupabaseAuthProvider({ children }: { children: ReactNode }) {
     return () => {
       revision.current += 1;
       unsubscribe?.();
+      cancelProfileSave();
     };
   }, [subscription]);
 
   function retrySession() {
     revision.current += 1;
+    cancelProfileSave();
+    activeAccount.current = null;
     setState(loading);
     setSubscription(value => value + 1);
   }
@@ -132,6 +148,7 @@ function SupabaseAuthProvider({ children }: { children: ReactNode }) {
       if (!service.current) return Promise.resolve(moduleLoadError);
       const accountId = state.user?.id;
       setLogoutFailure(null);
+      cancelProfileSave();
       setSigningOut(true);
       const request = service.current.logout().then(result => {
         if (result.status === 'error') {
@@ -147,7 +164,28 @@ function SupabaseAuthProvider({ children }: { children: ReactNode }) {
       pendingLogout.current = request;
       return request;
     },
-    updateProfile: () => false,
+    async updateProfile(input) {
+      const original = state.user;
+      if (!original || activeAccount.current !== original.id || pendingLogout.current || !service.current) {
+        return { status: 'cancelled' };
+      }
+      if (pendingProfileSave.current) return { status: 'error', message: 'Збереження профілю ще триває.' };
+      const request = new AbortController();
+      pendingProfileSave.current = request;
+      try {
+        const result = await service.current.updateOwnProfile(input, original, request.signal);
+        if (request.signal.aborted || pendingProfileSave.current !== request || activeAccount.current !== original.id) {
+          return { status: 'cancelled' };
+        }
+        if (result.status !== 'cancelled' && result.user) {
+          const profile = result.user;
+          setState(current => current.user?.id === profile.id ? { status: 'authenticated', user: profile } : current);
+        }
+        return result;
+      } finally {
+        if (pendingProfileSave.current === request) pendingProfileSave.current = null;
+      }
+    },
     retrySession,
   }}>{children}</AuthContext.Provider>;
 }

@@ -1,7 +1,7 @@
 import { AuthApiError, AuthSessionMissingError, type AuthChangeEvent, type SupabaseClient } from '@supabase/supabase-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getSupabaseClient } from '../../lib/supabase';
-import type { RegisterPayload } from '../../types/user';
+import type { ProfileInput, RegisterPayload, User } from '../../types/user';
 import { supabaseAuthService } from '../supabaseAuthService';
 
 vi.mock('../../lib/supabase', () => ({ getSupabaseClient: vi.fn() }));
@@ -28,19 +28,36 @@ const details = {
   location_source: 'gps',
   location_accuracy: 12,
 };
+const original: User = {
+  id: identity.id, name: profile.display_name, email: identity.email, role: 'cook', district: '',
+  firstName: profile.first_name, lastName: profile.last_name, bio: details.bio,
+  profileLocation: { address: details.address, latitude: details.latitude, longitude: details.longitude, source: 'gps', accuracy: 12 },
+};
+const edited: ProfileInput = {
+  firstName: '  Олена ', lastName: ' Коваль ', bio: 'Оновлений опис',
+  profileLocation: { address: { locality: 'Харків' }, latitude: 50.3, longitude: 36.7, source: 'manual' },
+};
+const editedProfile = { ...profile, first_name: 'Олена', last_name: 'Коваль', display_name: 'Олена Коваль' };
+const editedDetails = { bio: edited.bio, address: { locality: 'Харків' }, latitude: 50.3, longitude: 36.7,
+  location_source: 'manual', location_accuracy: null };
 
 function profileQuery() {
+  const writeResult = vi.fn().mockResolvedValue({ data: { id: identity.id, user_id: identity.id }, error: null });
   const query = {
     select: vi.fn(),
     eq: vi.fn(),
     maybeSingle: vi.fn(),
     setHeader: vi.fn(),
     overrideTypes: vi.fn(),
+    update: vi.fn(),
+    writeResult,
+    abortSignal: vi.fn().mockReturnValue({ maybeSingle: writeResult }),
   };
   query.select.mockReturnValue(query);
   query.eq.mockReturnValue(query);
   query.maybeSingle.mockReturnValue(query);
   query.setHeader.mockReturnValue(query);
+  query.update.mockReturnValue(query);
   return query;
 }
 
@@ -80,6 +97,146 @@ let mock: ReturnType<typeof mockClient>;
 beforeEach(() => {
   vi.resetAllMocks();
   mock = mockClient();
+});
+
+describe('updateOwnProfile', () => {
+  function save(input = edited, owner = original, signal = new AbortController().signal) {
+    return supabaseAuthService.updateOwnProfile(input, owner, signal);
+  }
+
+  it('записує дозволені поля в рядки перевіреного користувача і перечитує профіль', async () => {
+    mock.publicQuery.overrideTypes.mockResolvedValue({ data: editedProfile, error: null });
+    mock.privateQuery.overrideTypes.mockResolvedValue({ data: editedDetails, error: null });
+    const input = { ...edited, id: 'foreign-id', role: 'moderator', email: 'other@example.test' };
+
+    expect(await save(input)).toMatchObject({ status: 'saved', user: {
+      id: identity.id, email: identity.email, role: 'cook', name: 'Олена Коваль', bio: edited.bio, profileLocation: edited.profileLocation,
+    } });
+    expect(mock.auth.getUser).toHaveBeenCalledWith(session.access_token);
+    expect(mock.publicQuery.update.mock.calls).toEqual([[{ first_name: 'Олена', last_name: 'Коваль', display_name: 'Олена Коваль' }]]);
+    expect(mock.privateQuery.update.mock.calls).toEqual([[editedDetails]]);
+    expect(mock.publicQuery.eq.mock.calls).toEqual([['id', identity.id], ['id', identity.id]]);
+    expect(mock.privateQuery.eq.mock.calls).toEqual([['user_id', identity.id], ['user_id', identity.id]]);
+    expect(mock.publicQuery.setHeader).toHaveBeenCalledWith('Authorization', `Bearer ${session.access_token}`);
+    expect(mock.privateQuery.setHeader).toHaveBeenCalledWith('Authorization', `Bearer ${session.access_token}`);
+  });
+
+  it('приймає скорочене представлення float8, пробіли адреси й порожні необов’язкові поля', async () => {
+    const address = { street: ' вул.  Тестова ', houseNumber: '', locality: ' Харків ' };
+    const input: ProfileInput = { ...edited, lastName: ' ', bio: ' Опис\nіз переносом ', profileLocation: {
+      address, latitude: 50.123456789012345, longitude: 36.123456789012345, source: 'manual',
+    } };
+    // These numbers reproduce the local PostgreSQL jsonb response with extra_float_digits = 0.
+    const storedAddress = { locality: 'Харків', street: 'вул. Тестова' };
+    const stored = { ...editedDetails, bio: input.bio, address: storedAddress, latitude: 50.1234567890123, longitude: 36.1234567890123 };
+    mock.publicQuery.overrideTypes.mockResolvedValue({ data: { ...editedProfile, last_name: null, display_name: 'Олена' }, error: null });
+    mock.privateQuery.overrideTypes.mockResolvedValue({ data: stored, error: null });
+
+    const result = await save(input);
+    expect(result).toMatchObject({ status: 'saved', user: { name: 'Олена', lastName: undefined, bio: input.bio,
+      profileLocation: { address: storedAddress, latitude: stored.latitude, longitude: stored.longitude, source: 'manual', accuracy: undefined },
+    } });
+    expect(mock.publicQuery.update).toHaveBeenCalledWith({ first_name: 'Олена', last_name: null, display_name: 'Олена' });
+    expect(mock.privateQuery.update).toHaveBeenCalledWith(expect.objectContaining({ latitude: input.profileLocation?.latitude, location_accuracy: null }));
+  });
+
+  it('приймає округлення точності GPS зі збереженням джерела', async () => {
+    const input: ProfileInput = { ...edited, profileLocation: { ...edited.profileLocation!, source: 'gps', accuracy: 12.34567890123456 } };
+    mock.publicQuery.overrideTypes.mockResolvedValue({ data: editedProfile, error: null });
+    mock.privateQuery.overrideTypes.mockResolvedValue({ data: { ...editedDetails, location_source: 'gps', location_accuracy: 12.3456789012346 }, error: null });
+    expect(await save(input)).toMatchObject({ status: 'saved', user: { profileLocation: { source: 'gps', accuracy: 12.3456789012346 } } });
+  });
+
+  it.each([
+    ['координати', { latitude: 50.300001 }], ['номер будинку', { address: { locality: 'Харків', houseNumber: '7' } }],
+    ['джерело', { location_source: 'gps' }], ['точність', { location_accuracy: 0 }], ['опис', { bio: 'Інший текст' }],
+  ])('зберігає помилку, коли сервер справді повертає інші %s', async (_field, changed) => {
+    mock.publicQuery.overrideTypes.mockResolvedValue({ data: editedProfile, error: null });
+    mock.privateQuery.overrideTypes.mockResolvedValue({ data: { ...editedDetails, ...changed }, error: null });
+    expect(await save()).toMatchObject({ status: 'error', message: expect.stringContaining('відрізняються') });
+  });
+
+  it('очищує всі поля місцезнаходження і не перезаписує ім’я при зміні лише приватних полів', async () => {
+    const cleared = { bio: '', address: null, latitude: null, longitude: null, location_source: null, location_accuracy: null };
+    mock.privateQuery.overrideTypes.mockResolvedValue({ data: cleared, error: null });
+    expect(await save({ firstName: profile.first_name, lastName: profile.last_name, bio: '', profileLocation: null }))
+      .toMatchObject({ status: 'saved', user: { bio: '', profileLocation: null } });
+    expect(mock.publicQuery.update).not.toHaveBeenCalled();
+    expect(mock.privateQuery.update.mock.calls).toEqual([[cleared]]);
+  });
+
+  it('не приймає незаповнений рядок місцезнаходження за повністю очищений', async () => {
+    mock.privateQuery.overrideTypes.mockResolvedValue({ data: { ...details, latitude: null, longitude: null }, error: null });
+    expect(await save({ firstName: profile.first_name, lastName: profile.last_name, bio: details.bio, profileLocation: null }))
+      .toMatchObject({ status: 'error', message: expect.stringContaining('відрізняються') });
+  });
+
+  it('блокує невалідні поля, відсутню сесію і запис для UUID іншого акаунта', async () => {
+    for (const input of [{ ...edited, firstName: ' ' }, { ...edited, bio: 'а'.repeat(1025) },
+      { ...edited, profileLocation: { ...edited.profileLocation!, latitude: 91 } }]) {
+      expect(await save(input)).toMatchObject({ status: 'error' });
+    }
+    expect(mock.auth.getSession).not.toHaveBeenCalled();
+    expect(await save(edited, { ...original, id: 'different-account-id' })).toMatchObject({ status: 'error' });
+    mock.auth.getSession.mockResolvedValueOnce({ data: { session: null }, error: null });
+    expect(await save()).toMatchObject({ status: 'error' });
+    expect(mock.from).not.toHaveBeenCalled();
+  });
+
+  it('після часткового збою повертає серверний стан і дозволяє повторити лише приватний запис', async () => {
+    mock.publicQuery.overrideTypes.mockResolvedValue({ data: editedProfile, error: null });
+    mock.privateQuery.writeResult.mockResolvedValueOnce({ data: null, error: { code: 'fixture_failure' } });
+    const partial = await save();
+    expect(partial).toMatchObject({ status: 'error', message: expect.stringContaining('приватних даних не підтверджено'), user: {
+      name: editedProfile.display_name, bio: details.bio,
+    } });
+    if (partial.status !== 'error' || !partial.user) throw new Error('Missing reconciled profile');
+
+    mock.privateQuery.overrideTypes.mockResolvedValue({ data: editedDetails, error: null });
+    expect(await save(edited, partial.user)).toMatchObject({ status: 'saved' });
+    expect(mock.publicQuery.update).toHaveBeenCalledTimes(1);
+    expect(mock.privateQuery.update).toHaveBeenCalledTimes(2);
+  });
+
+  it('не вважає нуль оновлених рядків, збій перечитування або відмінні значення успіхом', async () => {
+    mock.publicQuery.writeResult.mockResolvedValueOnce({ data: null, error: null });
+    expect(await save()).toMatchObject({ status: 'error' });
+    expect(mock.privateQuery.update).not.toHaveBeenCalled();
+
+    mock.publicQuery.overrideTypes.mockResolvedValueOnce({ data: null, error: { code: 'fixture_failure' } });
+    expect(await save()).toMatchObject({ status: 'error', message: expect.stringContaining('перевірити результат') });
+    expect(await save()).toMatchObject({ status: 'error', message: expect.stringContaining('відрізняються') });
+  });
+
+  it('скасовує наступний запис і перечитування при зміні акаунта під час першого запиту', async () => {
+    const controller = new AbortController();
+    mock.publicQuery.writeResult.mockImplementationOnce(async () => {
+      controller.abort();
+      return { data: { id: identity.id }, error: null };
+    });
+    expect(await save(edited, original, controller.signal)).toEqual({ status: 'cancelled' });
+    expect(mock.publicQuery.abortSignal).toHaveBeenCalledWith(controller.signal);
+    expect(mock.privateQuery.update).not.toHaveBeenCalled();
+    expect(mock.rpc).not.toHaveBeenCalled();
+  });
+
+  it('перечитує запізнілу відповідь підписки, розпочату до збереження', async () => {
+    vi.useFakeTimers();
+    let release!: (value: { data: typeof profile; error: null }) => void;
+    mock.publicQuery.overrideTypes.mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+    mock.publicQuery.overrideTypes.mockResolvedValue({ data: editedProfile, error: null });
+    mock.privateQuery.overrideTypes.mockResolvedValue({ data: editedDetails, error: null });
+    const listener = vi.fn();
+    const stop = supabaseAuthService.subscribe(listener);
+    mock.emit('INITIAL_SESSION');
+    await vi.runAllTimersAsync();
+    expect(await save()).toMatchObject({ status: 'saved' });
+    release({ data: profile, error: null });
+    await vi.runAllTimersAsync();
+    expect(listener.mock.calls).toEqual([[{ status: 'loading' }], [expect.objectContaining({ status: 'authenticated',
+      user: expect.objectContaining({ name: editedProfile.display_name }) })]]);
+    stop();
+  });
 });
 afterEach(() => vi.useRealTimers());
 

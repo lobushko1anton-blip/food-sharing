@@ -26,6 +26,15 @@ let failLogout = false;
 let requireConfirmation = true;
 let loginRequests = 0;
 const heldProfiles = new Map();
+const profileWrites = [];
+let failPrivateProfile = false;
+let heldProfileWrite;
+const publicProfiles = new Map([...identities].map(([role]) => [role, {
+  first_name: role, last_name: null, display_name: `Profile ${role}`, avatar_url: null,
+}]));
+const privateProfiles = new Map([...identities].map(([role]) => [role, {
+  bio: `Private profile ${role}`, address: null, latitude: null, longitude: null, location_source: null, location_accuracy: null,
+}]));
 let expectedRedirect;
 const app = await createServer({
   configFile: false,
@@ -47,14 +56,18 @@ function json(response, data, status = 200) {
   response.end(status === 204 ? undefined : JSON.stringify(data));
 }
 
+async function readJson(request) {
+  let raw = '';
+  for await (const chunk of request) raw += chunk;
+  return JSON.parse(raw);
+}
+
 async function simulateAuth(request, response, next) {
   const url = new URL(request.url, 'http://127.0.0.1');
   if (!/^\/(?:auth|rest)\/v1\//.test(url.pathname)) return next();
   try {
     if (url.pathname === '/auth/v1/token' || url.pathname === '/auth/v1/signup') {
-      let raw = '';
-      for await (const chunk of request) raw += chunk;
-      const data = JSON.parse(raw);
+      const data = await readJson(request);
       const identity = [...identities.values()].find(entry => entry.user.email === data.email || entry.session.refresh_token === data.refresh_token);
       if (url.pathname.endsWith('/signup')) {
         assert.equal(url.searchParams.get('redirect_to'), expectedRedirect);
@@ -76,16 +89,39 @@ async function simulateAuth(request, response, next) {
       case '/rest/v1/rpc/get_my_role': return json(response, role);
       case '/rest/v1/profiles': {
         assert.equal(url.searchParams.get('id'), `eq.${user.id}`);
+        if (request.method === 'PATCH') {
+          const patch = await readJson(request);
+          assert.deepEqual(Object.keys(patch).sort(), ['display_name', 'first_name', 'last_name']);
+          profileWrites.push({ table: 'profiles', role });
+          Object.assign(publicProfiles.get(role), patch);
+          return json(response, [{ id: user.id }]);
+        }
         const hold = heldProfiles.get(role);
         if (hold) {
           hold.requested = true;
           await hold.promise;
         }
-        return json(response, [{ first_name: role, last_name: null, display_name: `Profile ${role}`, avatar_url: null }]);
+        return json(response, [publicProfiles.get(role)]);
       }
       case '/rest/v1/profile_private': {
         assert.equal(url.searchParams.get('user_id'), `eq.${user.id}`);
-        return json(response, [{ bio: `Private profile ${role}`, address: null, latitude: null, longitude: null }]);
+        if (request.method === 'PATCH') {
+          const patch = await readJson(request);
+          assert.deepEqual(Object.keys(patch).sort(), ['address', 'bio', 'latitude', 'location_accuracy', 'location_source', 'longitude']);
+          profileWrites.push({ table: 'profile_private', role, latitude: patch.latitude, longitude: patch.longitude });
+          if (heldProfileWrite) {
+            heldProfileWrite.requested = true;
+            await heldProfileWrite.promise;
+          }
+          if (response.destroyed) return;
+          if (failPrivateProfile) return json(response, { code: 'fixture_failure', message: 'Synthetic write failure' }, 400);
+          Object.assign(privateProfiles.get(role), patch);
+          return json(response, [{ user_id: user.id }]);
+        }
+        const stored = privateProfiles.get(role);
+        const encodeFloat = value => value === null ? null : Number(value.toPrecision(15));
+        // Reflect the local PostgreSQL float8 JSON output without changing the stored point.
+        return json(response, [{ ...stored, latitude: encodeFloat(stored.latitude), longitude: encodeFloat(stored.longitude) }]);
       }
       default: return json(response, { msg: 'Unexpected fixture request' }, 404);
     }
@@ -179,19 +215,21 @@ try {
   }, `${path} shows ${value}`);
   const type = async (fields, count = 1) => {
     await evaluate(`(() => {
-    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
     for (const [id, value] of Object.entries(${JSON.stringify(fields)})) {
       const input = document.getElementById(id);
+      const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set;
       set.call(input, value);
       input.dispatchEvent(new Event('input', { bubbles: true }));
     }
     return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     })()`);
+    if (count) await waitFor(() => evaluate(`Boolean(document.querySelector('button[type=submit]:enabled'))`), 'form ready to submit');
     await evaluate(`for (let index = 0; index < ${count}; index++) document.querySelector('button[type=submit]').click()`);
   };
   const registration = { 'register-name': 'Fixture', 'register-email': 'buyer@example.test',
     'register-password': password, 'register-confirm': password };
   const signOut = () => evaluate(`document.querySelector('button[aria-label="Вийти"]').click()`);
+  const click = label => evaluate(`[...document.querySelectorAll('button')].find(button => button.innerText.trim() === ${JSON.stringify(label)}).click()`);
   const localData = () => evaluate(`Object.fromEntries(Object.entries(localStorage).filter(([key]) => key.startsWith('food_sharing_') && key !== 'food_sharing_supabase_theme'))`);
 
   await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -238,6 +276,80 @@ try {
   await type({ 'login-email': 'buyer@example.test', 'login-password': password });
   await visible('Private profile buyer', '/profile');
 
+  await click('Редагувати профіль');
+  await type({ 'profile-first-name': '' });
+  await visible('Вкажіть ім’я.', '/profile');
+  assert.equal(profileWrites.length, 0);
+  await evaluate(`(() => {
+    const fetchFixture = window.fetch;
+    window.fetch = (url, options) => {
+      if (!String(url).startsWith('https://photon.komoot.io/reverse')) return fetchFixture(url, options);
+      const query = new URL(url).searchParams;
+      return Promise.resolve(new Response(JSON.stringify({ features: [{ geometry: {
+        coordinates: [Number(query.get('lon')), Number(query.get('lat'))] },
+        properties: { street: 'вул. Тестова', housenumber: '7', city: 'Харків' } }] })));
+    };
+  })()`);
+  const updatedBio = 'Оновлений опис профілю';
+  await type({ 'profile-first-name': ' Олена ', 'profile-last-name': ' Коваль ', 'profile-bio': updatedBio }, 0);
+  await cdp('Browser.setPermission', { origin, setting: 'denied', permission: { name: 'geolocation' } });
+  await click('Підтвердити адресу на мапі');
+  await click('Знайти мене');
+  await visible('Доступ до геолокації заборонено.', '/profile');
+  await click('Вказати місце вручну');
+  const point = await evaluate(`(() => {
+    const map = document.querySelector('[aria-label="Мапа вибору адреси"]');
+    map.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const bounds = map.getBoundingClientRect();
+    return { x: bounds.left + bounds.width * 0.54, y: bounds.top + bounds.height * 0.43 };
+  })()`);
+  await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...point });
+  await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...point });
+  await waitFor(() => evaluate(`Boolean(document.querySelector('#profile-location')?.value.includes('Тестова'))`), 'reverse address for the manual point');
+  await click('Підтвердити точку');
+  failPrivateProfile = true;
+  await click('Зберегти зміни');
+  await visible('Збереження приватних даних не підтверджено', '/profile');
+  assert.equal(await evaluate(`document.getElementById('profile-bio').value`), updatedBio);
+  assert.equal(await evaluate(`document.body.innerText.includes('Профіль збережено.')`), false);
+  assert.equal(publicProfiles.get('buyer').display_name, 'Олена Коваль');
+  assert.equal(privateProfiles.get('buyer').bio, 'Private profile buyer');
+  failPrivateProfile = false;
+  await click('Зберегти зміни');
+  await visible('Профіль збережено.', '/profile');
+  assert.deepEqual(profileWrites.map(write => write.table), ['profiles', 'profile_private', 'profile_private']);
+  const savedPoint = privateProfiles.get('buyer');
+  assert.equal(savedPoint.latitude, profileWrites[2].latitude);
+  assert.equal(savedPoint.longitude, profileWrites[2].longitude);
+  assert.equal(savedPoint.location_source, 'manual');
+  assert.ok([savedPoint.latitude, savedPoint.longitude].some(value => Number(value.toPrecision(15)) !== value),
+    'a manually picked coordinate must exercise the shortened round trip');
+  const beforeReload = await evaluate('performance.timeOrigin');
+  await cdp('Page.reload');
+  await waitFor(async () => {
+    try { return await evaluate('performance.timeOrigin') !== beforeReload; } catch { return false; }
+  }, 'new document after reload');
+  await visible(updatedBio, '/profile');
+  await visible('Олена Коваль', '/profile');
+  await visible('вул. Тестова, 7, Харків', '/profile');
+
+  await click('Редагувати профіль');
+  await click('Змінити точку на мапі');
+  await click('Знайти мене');
+  await visible('Доступ до геолокації заборонено.', '/profile');
+  assert.equal(await evaluate(`document.querySelector('#profile-location').value`), 'вул. Тестова, 7, Харків');
+  await click('Зберегти зміни');
+  await visible('Профіль збережено.', '/profile');
+  assert.equal(profileWrites.length, 3);
+
+  const delayedWrite = Promise.withResolvers();
+  heldProfileWrite = { requested: false, promise: delayedWrite.promise, release: delayedWrite.resolve };
+  await click('Редагувати профіль');
+  await type({ 'profile-bio': 'Чернетка старого акаунта' }, 2);
+  await visible('Зберігаємо профіль', '/profile');
+  await waitFor(() => heldProfileWrite.requested, 'profile write in flight');
+  assert.equal(profileWrites.length, 4);
+
   const oldProfile = holdProfile('buyer');
   const nextProfile = holdProfile('moderator');
   const changeAccount = role => evaluate(`import('/src/lib/supabase.ts').then(async ({ getSupabaseClient }) => {
@@ -248,12 +360,16 @@ try {
   await waitFor(() => oldProfile.requested, 'old account request in flight');
   assert.equal(await changeAccount('moderator'), false);
   await visible('Перевіряємо сесію', '/profile');
-  assert.equal(await evaluate(`document.body.innerText.includes('Private profile buyer')`), false);
+  assert.equal(await evaluate(`document.body.innerText.includes(${JSON.stringify(updatedBio)}) || Boolean(document.getElementById('profile-bio'))`), false);
   nextProfile.release();
   await visible('Private profile moderator', '/profile');
   oldProfile.release();
+  heldProfileWrite.release();
+  heldProfileWrite = undefined;
   await evaluate(`new Promise(resolve => setTimeout(resolve, 100))`);
   await visible('Private profile moderator', '/profile');
+  assert.equal(await evaluate(`document.body.innerText.includes('Чернетка старого акаунта') || document.body.innerText.includes('Профіль збережено.')`), false);
+  assert.equal(profileWrites.some(write => write.role !== 'buyer'), false);
   await navigate('/auth/callback#' + fragment);
   await visible('Private profile moderator', '/profile');
   assert.equal(await evaluate('location.hash'), '');
@@ -268,11 +384,12 @@ try {
   await navigate('/register');
   await visible('Створення облікового запису', '/register');
   await type(registration);
-  await visible('Private profile buyer', '/profile');
+  await visible('Олена Коваль', '/profile');
   assert.deepEqual(await localData(), original);
-  console.log('PASS — browser auth, route guards, email callback, logout failure, session reload, account switch, and untouched local records.');
+  console.log('PASS — profile edit, PostgreSQL float rounding, manual map selection with denied geolocation, reload, partial write, account switch, and untouched local records.');
 } finally {
   for (const hold of heldProfiles.values()) hold.release();
+  heldProfileWrite?.release();
   socket?.close();
   browser?.kill();
   await app.close();

@@ -68,7 +68,8 @@ it('isolates all server routes from local subject data and map session state', (
   const html = render('/profile', auth);
   expect(html).toContain(account.email);
   expect(html).toContain(account.bio);
-  expect(html).not.toMatch(/Статистика|Редагувати профіль|legacy-private-row/);
+  expect(html).toContain('Редагувати профіль');
+  expect(html).not.toMatch(/Статистика|legacy-private-row/);
   expect(getItem.mock.calls.every(([key]) => key === 'food_sharing_supabase_theme')).toBe(true);
   expect(setItem).not.toHaveBeenCalled();
   expect(getMapSession).not.toHaveBeenCalled();
