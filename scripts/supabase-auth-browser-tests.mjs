@@ -59,6 +59,12 @@ const bookingOffsets = [];
 let loseBookingReply = false;
 let heldBookingRead;
 let heldBookingWrite;
+const moderationRows = new Map();
+const moderationJournal = [];
+const moderationWrites = [];
+const moderationOffsets = [];
+let loseModerationReply = false;
+let heldModerationRead;
 
 function makeBookingRow(id, dish, buyer, properties = {}) {
   const now = new Date().toISOString();
@@ -87,12 +93,25 @@ function dishRow(id, title, properties = {}) {
 }
 const isCatalogDish = row => row.status === 'published' && !row.deleted_at
   && row.portions_available > 0 && Date.parse(row.expires_at) > Date.now();
+const moderationVisible = row => !row.deleted_at && row.status !== 'draft';
 const app = await createServer({
   configFile: false,
   envFile: false,
   plugins: [react(), {
     name: 'auth-loopback-fixtures',
     configureServer(server) { server.middlewares.use(simulateAuth); },
+    transformIndexHtml() {
+      return [{ tag: 'script', injectTo: 'head-prepend', children: `(() => {
+        const get = Storage.prototype.getItem;
+        window.localModerationReads = [];
+        Storage.prototype.getItem = function(key) {
+          if (['food_sharing_moderation_v1', 'food_sharing_dishes_v1', 'food_sharing_current_user', 'food_sharing_registered_users_v1'].includes(key)) {
+            window.localModerationReads.push(key);
+          }
+          return get.call(this, key);
+        };
+      })()` }];
+    },
   }],
   define: {
     'import.meta.env.VITE_DATA_MODE': JSON.stringify('supabase'),
@@ -295,6 +314,14 @@ async function simulateAuth(request, response, next) {
       }
       case '/rest/v1/moderation_decisions': {
         assert.equal(role, 'moderator');
+        if (request.method === 'GET') {
+          const dishId = url.searchParams.get('dish_id');
+          const offset = Number(url.searchParams.get('offset'));
+          const limit = Number(url.searchParams.get('limit'));
+          assert.equal(limit, 100);
+          assert.equal(url.searchParams.get('order'), 'decided_at.desc,id.asc');
+          return json(response, moderationJournal.filter(row => !dishId || `eq.${row.dish_id}` === dishId).slice(offset, offset + limit));
+        }
         assert.equal(request.method, 'HEAD');
         assert.equal(url.searchParams.get('moderator_id'), `eq.${user.id}`);
         const decision = url.searchParams.get('decision') ?? 'all';
@@ -311,6 +338,26 @@ async function simulateAuth(request, response, next) {
           assert.equal(url.searchParams.get('owner_id'), `eq.${user.id}`);
           return profileCount(request, response, profileActivityFixture?.dishes ?? 0);
         }
+        if (role === 'moderator') {
+          assert.equal(request.method, 'GET');
+          const id = url.searchParams.get('id');
+          const rows = [...moderationRows.values()].filter(moderationVisible).sort((a, b) => a.id.localeCompare(b.id));
+          if (id) return json(response, rows.filter(row => `eq.${row.id}` === id));
+          assert.equal(url.searchParams.get('status'), 'neq.draft');
+          assert.equal(url.searchParams.get('deleted_at'), 'is.null');
+          assert.equal(url.searchParams.get('order'), 'created_at.desc,id.asc');
+          const offset = Number(url.searchParams.get('offset'));
+          const limit = Number(url.searchParams.get('limit'));
+          assert.equal(limit, 100);
+          moderationOffsets.push(offset);
+          const hold = heldModerationRead;
+          if (hold && !hold.requested) {
+            hold.requested = true;
+            await hold.promise;
+          }
+          if (!response.destroyed) return json(response, rows.slice(offset, offset + limit));
+          return;
+        }
         assert.equal(role, 'cook');
         assert.equal(url.searchParams.get('owner_id'), `eq.${user.id}`);
         const id = url.searchParams.get('id');
@@ -319,8 +366,41 @@ async function simulateAuth(request, response, next) {
         return json(response, rows.map(row => ({ ...row, dish_photos: row.dish_photos.filter(photo => !photo.removed_at) })));
       }
       case '/rest/v1/rpc/write_dish': {
+        const { action, dish_id: id, details, rejection_reason: reason } = await readJson(request);
+        if (action === 'approve' || action === 'reject') {
+          if (role !== 'moderator') return json(response, { code: '42501', message: 'Dish operation is forbidden' }, 403);
+          assert.deepEqual(Object.keys(details).sort(), ['request_id', 'submission_id']);
+          assert.match(details.request_id, /^[a-f0-9-]{36}$/);
+          moderationWrites.push({ action, id, details, reason });
+          const row = moderationRows.get(id);
+          const recorded = moderationJournal.find(entry => entry.request_id === details.request_id);
+          if (recorded) {
+            assert.equal(recorded.dish_id, id);
+            assert.equal(recorded.submission_id, details.submission_id);
+            assert.equal(recorded.decision, action === 'approve' ? 'approved' : 'rejected');
+            assert.equal(recorded.reason, reason ?? null);
+            return json(response, row);
+          }
+          if (!row || row.deleted_at || row.status !== 'pending') return json(response, { code: '42501', message: 'Dish is unavailable for this operation' }, 403);
+          if (row.moderation_submission_id !== details.submission_id) return json(response, { code: '23514', message: 'Dish submission has changed' }, 400);
+          if (action === 'approve' && (!row.dish_photos.some(photo => photo.uploaded_at && !photo.removed_at)
+            || !row.portions_available || row.latitude === null || row.longitude === null || Date.parse(row.expires_at) <= Date.now())) {
+            return json(response, { code: '23514', message: 'Dish is incomplete, expired or has unconfirmed photos' }, 400);
+          }
+          if (action === 'reject') assert.ok(reason.trim());
+          row.status = action === 'approve' ? 'published' : 'rejected';
+          row.moderation_reason = reason ?? null;
+          moderationJournal.unshift({ id: `moderation-${details.request_id}`, dish_id: id, moderator_id: user.id,
+            moderator_name: 'Синтетичний модератор', decision: action === 'approve' ? 'approved' : 'rejected',
+            previous_status: 'pending', new_status: row.status, decided_at: new Date().toISOString(),
+            reason: row.moderation_reason, ...details });
+          if (loseModerationReply) {
+            loseModerationReply = false;
+            return json(response, { message: 'Synthetic upstream response loss after commit' }, 502);
+          }
+          return json(response, row);
+        }
         assert.equal(role, 'cook');
-        const { action, dish_id: id, details } = await readJson(request);
         cookWrites.push({ action, details });
         if (action === 'create') {
           const row = dishRow(`cook-fixture-${++sequenceCook}`, '', { status: 'draft', ...details });
@@ -379,6 +459,18 @@ async function simulateAuth(request, response, next) {
       case '/auth/v1/user': return json(response, user);
       case '/auth/v1/logout': return failLogout ? json(response, { msg: 'Fixture logout failure' }, 400) : json(response, null, 204);
       case '/rest/v1/rpc/get_my_role': return json(response, role);
+      case '/rest/v1/rpc/get_profile_summary': {
+        assert.equal(role, 'moderator');
+        const { profile_id: sellerId } = await readJson(request);
+        assert.equal(url.searchParams.get('select'), 'display_name');
+        const name = sellerId === cookId ? 'Синтетичний кухар без публікацій' : 'Інший синтетичний кухар';
+        return json(response, [{ display_name: name }]);
+      }
+      case '/storage/v1/object/dish-photos/fixture/moderation-private.png': {
+        if (role !== 'moderator') return json(response, { message: 'Fixture photo unavailable' }, 403);
+        response.writeHead(200, { 'Content-Type': 'image/png' });
+        return response.end(photoPng);
+      }
       case '/rest/v1/profiles': {
         assert.equal(url.searchParams.get('id'), `eq.${user.id}`);
         if (request.method === 'PATCH') {
@@ -683,7 +775,7 @@ try {
   await visible('Private profile moderator', '/profile');
   assert.equal(await evaluate('location.hash'), '');
   await navigate('/moderation');
-  await visible('Розділ ще не підключено', '/moderation');
+  await visible('Оголошень за обраним фільтром не знайдено.', '/moderation');
   await signOut();
   await visible('Вхід до облікового запису', '/login');
 
@@ -1278,6 +1370,145 @@ try {
   assert.equal(await evaluate(`document.body.innerText.includes('успішно заброньовано!')`), false);
   assert.deepEqual(await localData(), original);
   console.log('PASS — booking routes and mobile form, guest/cook access, lost response and stable UUID, concurrent last portion, cancel and receipt RPCs, full history and archive, account switch and Blob cleanup.');
+
+  const approvalRow = dishRow('mod-z-approve', 'Оголошення для схвалення', { status: 'pending', latitude: 50.01,
+    longitude: 36.24, moderation_submission_id: crypto.randomUUID(), category: 'Випічка для модерації' });
+  approvalRow.dish_photos = [{ id: crypto.randomUUID(), dish_id: approvalRow.id, position: 0,
+    storage_path: 'fixture/moderation-private.png', uploaded_at: approvalRow.created_at, created_at: approvalRow.created_at, removed_at: null }];
+  const rejectionRow = dishRow('mod-z-reject', 'Оголошення для відхилення', { status: 'pending',
+    moderation_submission_id: crypto.randomUUID(), owner_id: identities.get('cook-alt').user.id });
+  const staleRow = dishRow('mod-z-stale', 'Оголошення старого подання', { status: 'pending', moderation_submission_id: crypto.randomUUID() });
+  const waitingRows = Array.from({ length: 100 }, (_, index) => dishRow(`mod-page-${index}`, `Очікує перевірки ${index}`, {
+    status: 'pending', moderation_submission_id: crypto.randomUUID(),
+  }));
+  for (const row of [approvalRow, rejectionRow, staleRow, ...waitingRows,
+    dishRow('mod-archive', 'Прихований архів', { deleted_at: new Date().toISOString() }),
+    dishRow('mod-draft', 'Прихована чернетка', { status: 'draft' }),
+    dishRow('mod-published', 'Раніше схвалена страва'),
+    dishRow('mod-paused', 'Призупинена страва', { status: 'paused' }),
+    dishRow('mod-rejected', 'Раніше відхилена страва', { status: 'rejected' })]) moderationRows.set(row.id, row);
+
+  const approvalPath = `/moderation/${approvalRow.id}`;
+  await navigate(approvalPath);
+  await visible('Доступ обмежено', approvalPath);
+  for (const role of ['buyer', 'cook']) {
+    await changeAccount(role);
+    await visible('Доступ обмежено', approvalPath);
+    const denied = await rpc(identities.get(role), 'write_dish', { action: 'approve', dish_id: approvalRow.id,
+      details: { request_id: crypto.randomUUID(), submission_id: approvalRow.moderation_submission_id } });
+    assert.equal(denied.status, 403);
+    await denied.json();
+  }
+  await changeAccount('moderator');
+  await visible(approvalRow.title, approvalPath);
+  await waitFor(() => evaluate(`Boolean(document.querySelector('main img[src^="blob:"]')?.naturalWidth)`), 'moderator loads a private photo');
+  const detailsTime = await evaluate('performance.timeOrigin');
+  await cdp('Page.reload');
+  await waitFor(async () => {
+    try { return (await evaluate('performance.timeOrigin')) !== detailsTime; } catch { return false; }
+  }, 'moderation details reload');
+  await visible(approvalRow.title, approvalPath);
+  assert.equal(await evaluate(`Boolean(document.querySelector('nav a[href="/moderation"]'))`), true);
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 812, deviceScaleFactor: 1, mobile: true });
+  await evaluate(`document.querySelector('button[aria-label="Відкрити меню"]').click()`);
+  assert.equal(await evaluate(`Boolean([...document.querySelectorAll('header a[href="/moderation"]')].find(link => link.offsetWidth > 0))`), true);
+  assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+
+  moderationOffsets.length = 0;
+  await navigate('/moderation');
+  await visible(approvalRow.title, '/moderation');
+  assert.deepEqual(moderationOffsets, [0, 100]);
+  const counters = () => evaluate(`[...document.querySelectorAll('main button')]
+    .filter(button => button.querySelectorAll('span').length === 2)
+    .map(button => [...button.querySelectorAll('span')].map(span => span.innerText))`);
+  assert.deepEqual(await counters(), [['Очікують перевірки', '103'], ['Схвалені', '1'], ['Відхилені', '1'], ['Усі', '106']]);
+  const searchModeration = value => evaluate(`(() => {
+    const input = document.querySelector('main input[type=search]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  for (const [search, title] of [[approvalRow.title, approvalRow.title], [approvalRow.category, approvalRow.title],
+    ['Інший синтетичний кухар', rejectionRow.title]]) {
+    await searchModeration(search);
+    await waitFor(() => evaluate(`document.querySelectorAll('main article').length === 1 && document.querySelector('main article h2').innerText === ${JSON.stringify(title)}`),
+      'search matches exactly one record beyond the first page');
+  }
+  await searchModeration('');
+  await evaluate(`[...document.querySelectorAll('main button')].find(button => button.firstElementChild?.innerText === 'Схвалені').click()`);
+  await visible('Раніше схвалена страва', '/moderation');
+  assert.equal(await evaluate('document.querySelectorAll("main article").length'), 1);
+  assert.deepEqual(await evaluate('window.localModerationReads'), []);
+
+  await navigate(approvalPath);
+  await visible(approvalRow.title, approvalPath);
+  loseModerationReply = true;
+  await click('Схвалити та опублікувати');
+  await visible('Повторити рішення', approvalPath);
+  assert.equal(await evaluate(`document.body.innerText.includes('Оголошення схвалено та опубліковано')`), false);
+  await click('Повторити рішення');
+  await visible('Оголошення схвалено та опубліковано', approvalPath);
+  await visible('Історія модерації', approvalPath);
+  assert.deepEqual(moderationWrites[1], moderationWrites[0]);
+  assert.equal(moderationJournal.filter(row => row.dish_id === approvalRow.id).length, 1);
+
+  const rejectionPath = `/moderation/${rejectionRow.id}`;
+  await navigate(rejectionPath);
+  await visible(rejectionRow.title, rejectionPath);
+  await click('Відхилити оголошення');
+  await visible('Вкажіть обов’язкову причину', rejectionPath);
+  assert.equal(moderationWrites.length, 2);
+  await type({ 'reject-reason': '  Уточніть склад страви.  ' }, 0);
+  await click('Відхилити оголошення');
+  await visible('Оголошення відхилено. Причину збережено для кухаря.', rejectionPath);
+  await visible('Причина: Уточніть склад страви.', rejectionPath);
+  assert.equal(moderationWrites.at(-1).reason, 'Уточніть склад страви.');
+
+  const stalePath = `/moderation/${staleRow.id}`;
+  await navigate(stalePath);
+  await visible(staleRow.title, stalePath);
+  staleRow.title = 'Оголошення нового подання';
+  staleRow.moderation_submission_id = crypto.randomUUID();
+  await click('Схвалити та опублікувати');
+  await visible('Оголошення подано повторно.', stalePath);
+  await visible(staleRow.title, stalePath);
+  assert.equal(staleRow.status, 'pending');
+  assert.equal(moderationJournal.length, 2);
+  await click('Схвалити та опублікувати');
+  await visible('Оголошення не готове до публікації.', stalePath);
+  assert.equal(staleRow.status, 'pending');
+  await evaluate(`document.querySelector('main a[href="/moderation"]').click()`);
+  await visible(staleRow.title, '/moderation');
+  assert.deepEqual(await counters(), [['Очікують перевірки', '101'], ['Схвалені', '2'], ['Відхилені', '2'], ['Усі', '106']]);
+
+  await navigate(approvalPath);
+  await visible(approvalRow.title, approvalPath);
+  await waitFor(() => evaluate(`Boolean(document.querySelector('main img[src^="blob:"]')?.naturalWidth)`), 'private photo reloads before account switch');
+  const moderationPhoto = await evaluate(`(() => {
+    const revoke = URL.revokeObjectURL.bind(URL);
+    window.revokedModerationUrls = [];
+    URL.revokeObjectURL = url => { window.revokedModerationUrls.push(url); revoke(url); };
+    return document.querySelector('main img[src^="blob:"]').src;
+  })()`);
+  await changeAccount('buyer');
+  await visible('Доступ обмежено', approvalPath);
+  await waitFor(() => evaluate(`window.revokedModerationUrls.includes(${JSON.stringify(moderationPhoto)})`), 'moderation photo revoked after account switch');
+  await changeAccount('moderator');
+  const privateQueue = Promise.withResolvers();
+  heldModerationRead = { ...privateQueue, requested: false, release: privateQueue.resolve };
+  await navigate('/moderation');
+  await waitFor(() => heldModerationRead.requested, 'moderator queue request in flight');
+  await changeAccount('cook');
+  await visible('Доступ обмежено', '/moderation');
+  heldModerationRead.release();
+  assert.equal(await evaluate(`document.body.innerText.includes(${JSON.stringify(staleRow.title)})`), false);
+  assert.deepEqual(await evaluate('window.localModerationReads'), []);
+  await signOut();
+  await visible('Вхід до облікового запису', '/login');
+  await navigate(approvalPath);
+  await visible('Вхід до облікового запису', '/login');
+  assert.deepEqual(await localData(), original);
+  console.log('PASS — moderation queue pagination and counts, filters and search, private cover, direct reload, role isolation, reason, approval/rejection, retry UUID, stale submission, updated history and queue, account change and no legacy reads.');
 } finally {
   for (const hold of heldProfiles.values()) hold.release();
   heldProfileWrite?.release();
@@ -1285,6 +1516,7 @@ try {
   heldReviewPage?.release();
   heldBookingRead?.release();
   heldBookingWrite?.release();
+  heldModerationRead?.release();
   socket?.close();
   browser?.kill();
   await app.close();

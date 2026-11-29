@@ -1,10 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ExpirationBadge } from '../components/ExpirationBadge';
 import { DishPublicCode } from '../components/dishes/DishPublicCode';
 import { useAuth } from '../context/AuthContext';
-import { ModeratedDishItem, moderationService } from '../services/moderationService';
-import { DishStatus } from '../types/dish';
+import { moderationService, type ModeratedDishItem } from '../services/moderationService';
+import type { Dish, DishStatus } from '../types/dish';
 
 type ModerationFilter = 'pending' | 'published' | 'rejected' | 'all';
 
@@ -57,34 +57,7 @@ const formatDateTime = (iso: string): string => {
 
 export const ModerationPage: React.FC = () => {
   const { user } = useAuth();
-  const [statusFilter, setStatusFilter] = useState<ModerationFilter>('pending');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [items, setItems] = useState<ModeratedDishItem[]>(() =>
-    moderationService.getDishesForModeration('all'),
-  );
-
-  const counts = useMemo(() => {
-    return {
-      pending: items.filter((i) => i.dish.status === 'pending').length,
-      published: items.filter((i) => i.dish.status === 'published').length,
-      rejected: items.filter((i) => i.dish.status === 'rejected').length,
-      all: items.length,
-    };
-  }, [items]);
-
-  const filteredItems = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
-    return items.filter(({ dish }) => {
-      const matchesStatus = statusFilter === 'all' || dish.status === statusFilter;
-      if (!matchesStatus) return false;
-      if (!query) return true;
-      return (
-        dish.title.toLowerCase().includes(query) ||
-        dish.seller.name.toLowerCase().includes(query) ||
-        dish.category.toLowerCase().includes(query)
-      );
-    });
-  }, [items, statusFilter, searchQuery]);
+  const [items, setItems] = useState(() => moderationService.getDishesForModeration('all'));
 
   if (!user || user.role !== 'moderator') {
     return (
@@ -107,9 +80,39 @@ export const ModerationPage: React.FC = () => {
     );
   }
 
-  const handleRefresh = () => {
-    setItems(moderationService.getDishesForModeration('all'));
-  };
+  return <ModerationQueueView items={items} refresh={() => setItems(moderationService.getDishesForModeration('all'))} />;
+};
+
+export function ModerationQueueView({ items, refresh, renderPhoto, status, loading }: {
+  items: ModeratedDishItem[] | null; refresh: () => void; renderPhoto?: (dish: Dish) => ReactNode;
+  status?: ReactNode; loading?: boolean;
+}) {
+  const [statusFilter, setStatusFilter] = useState<ModerationFilter>('pending');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const counts = useMemo(() => {
+    if (!items) return null;
+    return {
+      pending: items.filter((i) => i.dish.status === 'pending').length,
+      published: items.filter((i) => i.dish.status === 'published').length,
+      rejected: items.filter((i) => i.dish.status === 'rejected').length,
+      all: items.length,
+    };
+  }, [items]);
+
+  const filteredItems = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return (items ?? []).filter(({ dish }) => {
+      const matchesStatus = statusFilter === 'all' || dish.status === statusFilter;
+      if (!matchesStatus) return false;
+      if (!query) return true;
+      return (
+        dish.title.toLowerCase().includes(query) ||
+        dish.seller.name.toLowerCase().includes(query) ||
+        dish.category.toLowerCase().includes(query)
+      );
+    });
+  }, [items, statusFilter, searchQuery]);
 
   return (
     <section className="mx-auto max-w-6xl px-4 py-8 font-['Onest',sans-serif]">
@@ -125,7 +128,8 @@ export const ModerationPage: React.FC = () => {
 
         <button
           type="button"
-          onClick={handleRefresh}
+          onClick={refresh}
+          disabled={loading}
           className="inline-flex items-center justify-center rounded-xl border border-neutral-200 bg-white px-4 py-2 text-sm font-semibold text-neutral-700 transition hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-800"
         >
           Оновити список
@@ -155,7 +159,7 @@ export const ModerationPage: React.FC = () => {
                       : 'bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300'
                   }`}
                 >
-                  {counts[tab.value]}
+                  {counts ? counts[tab.value] : '—'}
                 </span>
               </button>
             );
@@ -173,7 +177,7 @@ export const ModerationPage: React.FC = () => {
         </div>
       </div>
 
-      {filteredItems.length === 0 ? (
+      {status ?? (filteredItems.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-neutral-300 p-10 text-center dark:border-neutral-700">
           <p className="text-sm text-neutral-600 dark:text-neutral-400">
             Оголошень за обраним фільтром не знайдено.
@@ -189,11 +193,11 @@ export const ModerationPage: React.FC = () => {
                 className="flex flex-col overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-sm transition hover:shadow-md dark:border-neutral-800 dark:bg-neutral-900"
               >
                 <div className="relative h-44 w-full bg-neutral-100 dark:bg-neutral-800">
-                  <img
+                  {renderPhoto?.(dish) ?? <img
                     src={dish.imageUrl}
                     alt={dish.title}
                     className="h-full w-full object-cover"
-                  />
+                  />}
                   <span
                     className={`absolute left-3 top-3 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${statusInfo.className}`}
                   >
@@ -261,7 +265,7 @@ export const ModerationPage: React.FC = () => {
             );
           })}
         </div>
-      )}
+      ))}
     </section>
   );
-};
+}

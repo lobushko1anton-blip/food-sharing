@@ -13,6 +13,7 @@ const messages = {
   stale_submission: 'Оголошення подано повторно. Перегляньте нове подання перед ухваленням рішення.',
   dish_status_changed: 'Статус оголошення змінився. Оновіть дані модерації.',
   dish_unavailable: 'Оголошення недоступне для цієї дії.',
+  dish_incomplete: 'Оголошення не готове до публікації. Перевірте дані, кількість порцій, координати, строк придатності й підтверджені фото.',
   previous_decision: 'Це рішення вже зафіксовано для попереднього стану оголошення.',
   network_error: 'Не вдалося отримати відповідь сервера. Для повтору використайте той самий запит.',
   configuration_error: 'Supabase не налаштовано.',
@@ -31,6 +32,7 @@ const serverErrors: ReadonlyMap<string, keyof typeof messages> = new Map([
   ['23505:This booking already has a different review', 'review_already_exists'],
   ['22023:Request UUID is already used for a different moderation decision', 'idempotency_conflict'],
   ['23514:Dish submission has changed', 'stale_submission'],
+  ['23514:Dish is incomplete, expired or has unconfirmed photos', 'dish_incomplete'],
   ['23514:Decision already recorded for a previous dish state', 'previous_decision'],
   ['42501:Dish is unavailable for this operation', 'dish_unavailable'],
 ]);
@@ -98,6 +100,8 @@ type RequestContext<T extends string | null> = {
   query: <R>(build: () => Query<R>, write?: boolean) => Promise<R | null>;
 };
 
+type RequestOptions = { accountId?: string; write?: boolean; signal?: AbortSignal };
+
 async function getSession(client: SupabaseClient) {
   const result = await runQuery<{ session: Session | null }>(() => client.auth.getSession());
   return result?.session ?? null;
@@ -106,8 +110,9 @@ async function getSession(client: SupabaseClient) {
 export function createReviewModerationRequest(getClient: () => SupabaseClient = getSupabaseClient) {
   async function request<T>(
     run: (context: RequestContext<string | null>) => Promise<T>,
-    { allowGuest = false, accountId, write = false }: { allowGuest?: boolean; accountId?: string; write?: boolean } = {},
+    { allowGuest = false, accountId, write = false, signal }: RequestOptions & { allowGuest?: boolean } = {},
   ): Promise<T> {
+    signal?.throwIfAborted();
     let client: SupabaseClient;
     try {
       client = getClient();
@@ -115,6 +120,7 @@ export function createReviewModerationRequest(getClient: () => SupabaseClient = 
       throw new SupabaseReviewModerationError('configuration_error');
     }
     const session = await getSession(client);
+    signal?.throwIfAborted();
     const activeId = session?.user.id ?? null;
     if (!allowGuest && !session) throw new SupabaseReviewModerationError('unauthenticated');
     if (accountId !== undefined && accountId !== activeId) throw new SupabaseReviewModerationError('account_changed');
@@ -122,10 +128,12 @@ export function createReviewModerationRequest(getClient: () => SupabaseClient = 
     const result = await run({
       client, accountId: activeId,
       query: (build, isWrite) => runQuery(() => {
+        signal?.throwIfAborted();
         const query = build();
         return authorization === null ? query : query.setHeader('Authorization', authorization);
       }, isWrite),
     });
+    signal?.throwIfAborted();
     let latest: Session | null;
     try {
       latest = await getSession(client);
@@ -133,13 +141,14 @@ export function createReviewModerationRequest(getClient: () => SupabaseClient = 
       if (cause instanceof SupabaseReviewModerationError) throw new SupabaseReviewModerationError(cause.code, write);
       throw cause;
     }
+    signal?.throwIfAborted();
     if ((latest?.user.id ?? null) !== activeId) throw new SupabaseReviewModerationError('account_changed', write);
     return result;
   }
 
   return {
     publicRequest: <T>(run: (context: RequestContext<string | null>) => Promise<T>) => request(run, { allowGuest: true }),
-    signedRequest: <T>(run: (context: RequestContext<string>) => Promise<T>, options?: { accountId?: string; write?: boolean }) =>
+    signedRequest: <T>(run: (context: RequestContext<string>) => Promise<T>, options?: RequestOptions) =>
       request(context => {
         // Only a captured authenticated account can enter the signed callback.
         if (context.accountId === null) throw new SupabaseReviewModerationError('unauthenticated');

@@ -5,7 +5,7 @@ import type { SupabaseSellerRating } from './supabaseReviewMapper';
 export const publicCatalogLimit = 500;
 const pageSize = 100;
 
-export function toPublicDish(dish: SupabaseDishWithPhotos, seller?: SupabaseSellerRating): Dish {
+export function toPublicDish(dish: SupabaseDishWithPhotos, seller?: Pick<SupabaseSellerRating, 'sellerDisplayName'>): Dish {
   const { deletedAt, moderationReason, photos, expiresAt, ...fields } = dish;
   return {
     ...fields,

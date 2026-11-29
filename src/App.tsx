@@ -33,6 +33,8 @@ const SupabaseMyDishesPage = lazy(() => import('./pages/SupabaseMyDishesPage').t
 const SupabaseCookDishFormPage = lazy(() => import('./pages/SupabaseCookDishFormPage').then(module => ({ default: module.SupabaseCookDishFormPage })));
 const SupabaseBookingPage = lazy(() => import('./pages/SupabaseBookingPage').then(module => ({ default: module.SupabaseBookingPage })));
 const SupabaseBookingHistoryPage = lazy(() => import('./pages/SupabaseBookingHistoryPage').then(module => ({ default: module.SupabaseBookingHistoryPage })));
+const SupabaseModerationPage = lazy(() => import('./pages/SupabaseModerationPages').then(module => ({ default: module.SupabaseModerationPage })));
+const SupabaseModerationDetailsPage = lazy(() => import('./pages/SupabaseModerationPages').then(module => ({ default: module.SupabaseModerationDetailsPage })));
 
 function LocalRoutes() {
   return <Routes>
@@ -101,8 +103,10 @@ function SupabaseRoutes() {
         <Route path="/orders" element={<Suspense fallback={<p role="status" className="panel">Завантажуємо замовлення…</p>}><SupabaseBookingHistoryPage role="cook" /></Suspense>} />
       </Route>
       <Route element={<RoleRoute allowedRole="moderator" />}>
-        <Route path="/moderation" element={<PendingSection />} />
-        <Route path="/moderation/:id" element={<PendingSection />} />
+        <Route element={<Suspense fallback={<p role="status" className="panel">Завантажуємо модерацію…</p>}><Outlet /></Suspense>}>
+          <Route path="/moderation" element={<SupabaseModerationPage />} />
+          <Route path="/moderation/:id" element={<SupabaseModerationDetailsPage />} />
+        </Route>
       </Route>
       <Route path="*" element={<NotFoundPage />} />
     </Route>

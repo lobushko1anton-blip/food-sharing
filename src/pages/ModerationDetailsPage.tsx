@@ -1,13 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ExpirationBadge } from '../components/ExpirationBadge';
 import { DishPublicCode } from '../components/dishes/DishPublicCode';
 import { useAuth } from '../context/AuthContext';
 import { useNow } from '../hooks/useNow';
 import { dishService } from '../services/dishService';
-import { ModerationDecision, moderationService } from '../services/moderationService';
-import { Dish, DishStatus } from '../types/dish';
+import { moderationService, type ModerationDecision } from '../services/moderationService';
+import type { Dish, DishStatus } from '../types/dish';
 import { formatDishAddress } from '../utils/address';
+import { getExpirationInfo } from '../utils/expiration';
 
 const STATUS_META: Record<DishStatus, { label: string; className: string }> = {
   draft: {
@@ -62,12 +63,7 @@ export const ModerationDetailsPage: React.FC = () => {
     id ? moderationService.getDecisionHistory(id) : [],
   );
   const [rejectReason, setRejectReason] = useState('');
-  const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
-
-  const isExpired = useMemo(
-    () => (dish ? dishService.isExpired(dish.expiresAt, nowMs) : false),
-    [dish, nowMs],
-  );
+  const [feedback, setFeedback] = useState<ModerationFeedback | null>(null);
 
   if (!user || user.role !== 'moderator') {
     return (
@@ -90,21 +86,7 @@ export const ModerationDetailsPage: React.FC = () => {
     );
   }
 
-  if (!dish || !id) {
-    return (
-      <section className="mx-auto max-w-2xl px-4 py-12 text-center font-['Onest',sans-serif]">
-        <h1 className="text-xl font-bold text-neutral-900 dark:text-neutral-100">
-          Оголошення не знайдено
-        </h1>
-        <Link
-          to="/moderation"
-          className="mt-4 inline-block rounded-xl bg-[#166534] px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-[#25B359]"
-        >
-          Повернутися до черги модерації
-        </Link>
-      </section>
-    );
-  }
+  if (!dish || !id) return <ModerationDishUnavailable />;
 
   const refreshState = () => {
     setDish(dishService.getById(id));
@@ -141,6 +123,36 @@ export const ModerationDetailsPage: React.FC = () => {
     refreshState();
   };
 
+  return <ModerationDetailsView dish={dish} history={history} feedback={feedback} rejectReason={rejectReason}
+    setRejectReason={setRejectReason} approve={handleApprove} reject={handleReject} />;
+};
+
+export type ModerationFeedback = { type: 'error' | 'success'; text: string };
+
+export function ModerationDishUnavailable() {
+  return (
+      <section className="mx-auto max-w-2xl px-4 py-12 text-center font-['Onest',sans-serif]">
+        <h1 className="text-xl font-bold text-neutral-900 dark:text-neutral-100">
+          Оголошення не знайдено
+        </h1>
+        <Link
+          to="/moderation"
+          className="mt-4 inline-block rounded-xl bg-[#166534] px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-[#25B359]"
+        >
+          Повернутися до черги модерації
+        </Link>
+      </section>
+  );
+}
+
+export function ModerationDetailsView({ dish, history, feedback, photo, approve, reject, rejectReason,
+  setRejectReason, locked = false, extraAction }: {
+  dish: Dish; history: ModerationDecision[]; feedback: ModerationFeedback | null; photo?: ReactNode;
+  approve: () => void; reject: (event: React.FormEvent) => void; rejectReason: string;
+  setRejectReason: (reason: string) => void; locked?: boolean; extraAction?: ReactNode;
+}) {
+  const now = useNow();
+  const isExpired = getExpirationInfo(dish.expiresAt, now).isExpired;
   const statusInfo = STATUS_META[dish.status];
   const isPending = dish.status === 'pending';
 
@@ -162,6 +174,7 @@ export const ModerationDetailsPage: React.FC = () => {
 
       {feedback && (
         <div
+          role={feedback.type === 'error' ? 'alert' : 'status'}
           className={`mb-6 rounded-xl border px-4 py-3 text-sm ${
             feedback.type === 'error'
               ? 'border-rose-300 bg-[#FDE2E4] text-rose-900 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-200'
@@ -177,11 +190,11 @@ export const ModerationDetailsPage: React.FC = () => {
         <div className="space-y-6 lg:col-span-2">
           <div className="overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
             <div className="h-64 w-full bg-neutral-100 sm:h-80 dark:bg-neutral-800">
-              <img
+              {photo ?? <img
                 src={dish.imageUrl}
                 alt={dish.title}
                 className="h-full w-full object-cover"
-              />
+              />}
             </div>
 
             <div className="p-6">
@@ -350,8 +363,8 @@ export const ModerationDetailsPage: React.FC = () => {
                 <div>
                   <button
                     type="button"
-                    disabled={isExpired}
-                    onClick={handleApprove}
+                    disabled={isExpired || locked}
+                    onClick={approve}
                     className="w-full rounded-xl bg-[#25B359] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#166534] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     Схвалити та опублікувати
@@ -360,7 +373,7 @@ export const ModerationDetailsPage: React.FC = () => {
 
                 <form
                   noValidate
-                  onSubmit={handleReject}
+                  onSubmit={reject}
                   className="space-y-3 border-t border-neutral-100 pt-5 dark:border-neutral-800"
                 >
                   <label
@@ -372,6 +385,7 @@ export const ModerationDetailsPage: React.FC = () => {
                   <textarea
                     id="reject-reason"
                     rows={4}
+                    disabled={locked}
                     value={rejectReason}
                     onChange={(e) => setRejectReason(e.target.value)}
                     placeholder="Опишіть, що саме потрібно виправити кухарю..."
@@ -379,16 +393,18 @@ export const ModerationDetailsPage: React.FC = () => {
                   />
                   <button
                     type="submit"
-                    className="w-full rounded-xl border border-rose-300 bg-[#FDE2E4] px-4 py-2.5 text-sm font-semibold text-rose-900 transition hover:bg-rose-200 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-200 dark:hover:bg-rose-900/60"
+                    disabled={locked}
+                    className="w-full rounded-xl border border-rose-300 bg-[#FDE2E4] px-4 py-2.5 text-sm font-semibold text-rose-900 transition hover:bg-rose-200 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-200 dark:hover:bg-rose-900/60 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     Відхилити оголошення
                   </button>
                 </form>
               </div>
             )}
+            {extraAction}
           </div>
         </aside>
       </div>
     </section>
   );
-};
+}

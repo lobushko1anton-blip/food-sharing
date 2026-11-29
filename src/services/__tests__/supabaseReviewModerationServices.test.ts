@@ -41,7 +41,7 @@ function query<T>(data: T, error: unknown = null, status = 200) {
   return {
     select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), neq: vi.fn().mockReturnThis(),
     is: vi.fn().mockReturnThis(), order: vi.fn().mockReturnThis(), range: vi.fn().mockReturnThis(),
-    setHeader: vi.fn().mockReturnThis(), single: vi.fn().mockReturnThis(), maybeSingle: vi.fn().mockReturnThis(),
+    setHeader: vi.fn().mockReturnThis(), single: vi.fn().mockReturnThis(), maybeSingle: vi.fn().mockReturnThis(), abortSignal: vi.fn().mockReturnThis(),
     overrideTypes: vi.fn().mockReturnThis(), then: resolve.then.bind(resolve),
   };
 }
@@ -202,6 +202,36 @@ describe('Supabase moderation service', () => {
     expect(found.eq).toHaveBeenCalledWith('id', dish.id);
     expect(found.neq).toHaveBeenCalledWith('status', 'draft');
     await expect(moderation.getDish('private-draft')).resolves.toBeNull();
+  });
+
+  it('reads a pending seller name through the profile summary RPC and coalesces duplicate IDs', async () => {
+    asModerator();
+    const role = query('moderator');
+    const profile = query({ display_name: 'Кухар з неопублікованою стравою' });
+    client.rpc.mockReturnValueOnce(role).mockReturnValueOnce(profile);
+    const signal = new AbortController().signal;
+    const result = await moderation.getSellerNames([cook, cook], { accountId: moderator, signal });
+    expect(result).toEqual(new Map([[cook, 'Кухар з неопублікованою стравою']]));
+    expect(client.rpc.mock.calls).toEqual([['get_my_role'], ['get_profile_summary', { profile_id: cook }]]);
+    expect(profile.select).toHaveBeenCalledWith('display_name');
+    expect(profile.abortSignal).toHaveBeenCalledWith(signal);
+  });
+
+  it('does not request moderation data for a different or aborted account', async () => {
+    asModerator();
+    await expect(moderation.listQueue({}, { accountId: buyer })).rejects.toMatchObject({ code: 'account_changed' });
+    const controller = new AbortController();
+    controller.abort();
+    await expect(moderation.getDish(dish.id, { accountId: moderator, signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(client.rpc).not.toHaveBeenCalled();
+    expect(client.from).not.toHaveBeenCalled();
+  });
+
+  it('maps the server readiness rejection without reporting an uncertain write', async () => {
+    asModerator();
+    const prepared = await moderation.prepareDecision(approval);
+    client.rpc.mockReturnValue(rejectsWith('23514', 'Dish is incomplete, expired or has unconfirmed photos'));
+    await expect(moderation.submitDecision(prepared)).rejects.toMatchObject({ code: 'dish_incomplete', outcomeUnknown: false });
   });
 
   it('maps decision history including historical nulls and keeps the owner reason on a separate read', async () => {
