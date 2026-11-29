@@ -42,6 +42,17 @@ let heldDishPhoto;
 const catalogOffsets = [];
 const photoPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jkS0AAAAASUVORK5CYII=', 'base64');
 const cookId = identities.get('cook').user.id;
+let profileActivityFixture;
+let heldProfileActivity;
+let heldReviewPage;
+let failReviewOffset;
+const profileReviewReads = [];
+
+function profileCount(request, response, count) {
+  assert.match(request.headers.prefer ?? '', /count=exact/);
+  response.writeHead(count === undefined ? 403 : 200, count === undefined ? {} : { 'Content-Range': `*/${count}` });
+  response.end();
+}
 function dishRow(id, title, properties = {}) {
   return {
     id, title, public_code: 'FS-D-000101', owner_id: cookId, description: 'Синтетичне оголошення',
@@ -99,13 +110,11 @@ async function simulateAuth(request, response, next) {
       if (!response.destroyed) return json(response, rows.slice(offset, offset + limit));
       return;
     }
-    if (url.pathname === '/rest/v1/dishes') {
-      assert.fail('Public details must use the catalog view even with a signed-in user');
-    }
     if (url.pathname === '/rest/v1/rpc/get_seller_ratings') {
       const { p_seller_ids: ids } = await readJson(request);
       assert.deepEqual(ids, [cookId]);
-      return json(response, [{ seller_id: cookId, seller_display_name: 'Публічний Кухар', rating: 4.5, review_count: 2 }]);
+      return json(response, [{ seller_id: cookId, seller_display_name: 'Публічний Кухар',
+        ...(profileActivityFixture?.rating ?? { rating: 4.5, review_count: 2 }) }]);
     }
     if (url.pathname === '/storage/v1/object/dish-photos/fixture/first.png') {
       assert.equal(request.method, 'GET');
@@ -140,6 +149,71 @@ async function simulateAuth(request, response, next) {
     if (!identity) return json(response, { code: 'session_not_found', msg: 'Fixture session missing' }, 401);
     const { user, role } = identity;
     switch (url.pathname) {
+      case '/rest/v1/bookings': {
+        const party = role === 'cook' ? 'seller_id' : 'buyer_id';
+        assert.notEqual(role, 'moderator');
+        assert.equal(request.method, 'HEAD');
+        assert.equal(url.searchParams.get(party), `eq.${user.id}`);
+        const filter = url.searchParams.get('status') ?? 'all';
+        const hold = heldProfileActivity;
+        if (role === 'buyer' && filter === 'all' && hold && !hold.requested) {
+          hold.requested = true;
+          await hold.promise;
+        }
+        if (!response.destroyed) profileCount(request, response,
+          profileActivityFixture ? profileActivityFixture[role][filter] : 0);
+        return;
+      }
+      case '/rest/v1/reviews': {
+        assert.notEqual(role, 'moderator');
+        const party = role === 'cook' ? 'seller_id' : 'buyer_id';
+        assert.equal(url.searchParams.get(party), `eq.${user.id}`);
+        if (request.method === 'HEAD') {
+          assert.equal(role, 'buyer');
+          return profileCount(request, response, profileActivityFixture?.written ?? 0);
+        }
+        assert.equal(request.method, 'GET');
+        const offset = Number(url.searchParams.get('offset'));
+        const limit = Number(url.searchParams.get('limit'));
+        assert.equal(limit, offset === 0 ? 7 : 51);
+        assert.equal(url.searchParams.get('order'), 'created_at.desc.nullslast,id.asc');
+        if (role === 'cook') assert.equal(url.searchParams.get('hidden_at'), 'is.null');
+        if (profileActivityFixture) profileReviewReads.push({ role, offset });
+        let rows = profileActivityFixture?.reviews[role] ?? [];
+        if (role === 'cook') rows = rows.filter(review => !review.hidden_at);
+        const page = rows.slice(offset, offset + limit);
+        if (role === 'buyer' && offset === failReviewOffset) {
+          failReviewOffset = undefined;
+          return json(response, { message: 'Synthetic review page failure' }, 403);
+        }
+        const hold = heldReviewPage;
+        if (role === 'buyer' && offset > 0 && hold && !hold.requested) {
+          hold.requested = true;
+          await hold.promise;
+        }
+        if (!response.destroyed) return json(response, page);
+        return;
+      }
+      case '/rest/v1/moderation_decisions': {
+        assert.equal(role, 'moderator');
+        assert.equal(request.method, 'HEAD');
+        assert.equal(url.searchParams.get('moderator_id'), `eq.${user.id}`);
+        const decision = url.searchParams.get('decision') ?? 'all';
+        return profileCount(request, response, profileActivityFixture?.decisions[decision] ?? 0);
+      }
+      case '/rest/v1/dishes': {
+        if (request.method === 'HEAD') {
+          assert.equal(url.searchParams.get('deleted_at'), 'is.null');
+          if (role === 'moderator') {
+            assert.equal(url.searchParams.get('status'), 'eq.pending');
+            return profileCount(request, response, profileActivityFixture?.pending ?? 0);
+          }
+          assert.equal(role, 'cook');
+          assert.equal(url.searchParams.get('owner_id'), `eq.${user.id}`);
+          return profileCount(request, response, profileActivityFixture?.dishes ?? 0);
+        }
+        assert.fail('Public details must use the catalog view even with a signed-in user');
+      }
       case '/auth/v1/user': return json(response, user);
       case '/auth/v1/logout': return failLogout ? json(response, { msg: 'Fixture logout failure' }, 400) : json(response, null, 204);
       case '/rest/v1/rpc/get_my_role': return json(response, role);
@@ -586,9 +660,138 @@ try {
   assert.deepEqual(await localData(), original);
   assert.equal(await evaluate(`Object.keys(sessionStorage).some(key => key.startsWith('food_sharing_map_session_v1'))`), false);
   console.log('PASS — public pagination, catalog filters, denied GPS and manual map selection, pins and radius, direct details, draft isolation, private photo access and Blob cleanup, stale requests, and browser storage isolation.');
+
+  const profileBuyerId = identities.get('buyer').user.id;
+  const reviewRows = (first, size) => Array.from({ length: size }, (_, index) => ({
+    ...first,
+    id: `${first.id}-${index}`,
+    body: index === 0 ? first.body : `${first.body} Запис ${index + 1}`,
+    created_at: index === 0 ? first.created_at : new Date(Date.parse(first.created_at) - index * 1000).toISOString(),
+  }));
+  profileActivityFixture = {
+    buyer: { all: 1205, 'eq.active': 7, 'eq.received': 26 },
+    cook: { 'eq.active': 3, 'eq.received': 12 },
+    written: 521,
+    dishes: 1058,
+    pending: 9,
+    decisions: { all: 1401, 'eq.approved': 1301, 'eq.rejected': 100 },
+    rating: { rating: 4.5, review_count: 814 },
+    reviews: {
+      buyer: reviewRows({ id: 'buyer-profile-review', dish_id: 'fixture-near', booking_id: 'fixture-booking',
+        buyer_id: profileBuyerId, seller_id: cookId, buyer_name: 'Тестовий покупець',
+        quality: 4, freshness: 5, rating: 4.5, body: 'Приватна історія відгуків покупця.',
+        created_at: '2026-11-29T13:24:50.123456+00:00', updated_at: null, hidden_at: null }, 119),
+      cook: reviewRows({ id: 'cook-profile-review', dish_id: 'fixture-seller-dish', booking_id: 'fixture-seller-booking',
+        buyer_id: 'other-buyer', seller_id: cookId, buyer_name: 'Інший покупець',
+        quality: 5, freshness: 4, rating: 4.5, body: 'Отриманий відгук кухаря.',
+        created_at: new Date().toISOString(), updated_at: null, hidden_at: null }, 9),
+    },
+  };
+  profileActivityFixture.reviews.cook.push({
+    ...profileActivityFixture.reviews.cook[0], id: 'hidden-cook-review', body: 'Прихований відгук', hidden_at: new Date().toISOString(),
+  });
+  const reviewCount = () => evaluate(`[...document.querySelectorAll('main h2')].find(heading => heading.textContent === 'Останні відгуки')
+    ?.closest('section').querySelectorAll('article').length`);
+  const seeReviewCount = count => waitFor(async () => (await reviewCount()) === count, `profile shows ${count} reviews`);
+  const metric = (label, value) => waitFor(() => evaluate(`[...document.querySelectorAll('dt')].some(term =>
+    term.textContent === ${JSON.stringify(label)} && term.nextElementSibling?.textContent === ${JSON.stringify(String(value))})`),
+  `profile metric ${label}: ${value}`);
+  await changeAccount('buyer');
+  await navigate('/profile');
+  await visible('Приватна історія відгуків покупця.', '/profile');
+  assert.equal(await evaluate(`document.querySelector('main time').dateTime`), '2026-11-29T13:24:50.123Z');
+  await metric('Усі бронювання', 1205);
+  await metric('Активні бронювання', 7);
+  await metric('Отримані замовлення', 26);
+  await metric('Залишені відгуки', 521);
+  await visible('Налаштування', '/profile');
+  await visible('Особиста інформація', '/profile');
+  await visible('Останні відгуки', '/profile');
+  assert.equal(await evaluate(`[...document.querySelectorAll('dt')].some(term => term.textContent === 'Рейтинг')`), false);
+  await seeReviewCount(6);
+  assert.ok(profileReviewReads.filter(read => read.role === 'buyer').every(read => read.offset === 0));
+  const firstExpansion = profileReviewReads.length;
+  failReviewOffset = 56;
+  await click('Показати всі відгуки');
+  await seeReviewCount(56);
+  await visible('Не вдалося завантажити решту відгуків.', '/profile');
+  await click('Повторити завантаження');
+  await seeReviewCount(119);
+  assert.deepEqual(profileReviewReads.slice(firstExpansion).map(read => read.offset), [6, 56, 56, 106]);
+  await click('Згорнути');
+  await seeReviewCount(6);
+  const beforeReopen = profileReviewReads.length;
+  await click('Показати всі відгуки');
+  await seeReviewCount(119);
+  assert.equal(profileReviewReads.length, beforeReopen);
+
+  await navigate('/profile');
+  await seeReviewCount(6);
+  const heldPage = Promise.withResolvers();
+  heldReviewPage = { promise: heldPage.promise, release: heldPage.resolve, requested: false };
+  await click('Показати всі відгуки');
+  await waitFor(() => heldReviewPage.requested, 'pending private review page');
+  await changeAccount('cook');
+  await seeReviewCount(6);
+  heldReviewPage.release();
+  await visible('Отриманий відгук кухаря.', '/profile');
+  assert.equal(await evaluate(`document.body.innerText.includes('Приватна історія відгуків покупця.')`), false);
+  await click('Показати всі відгуки');
+  await seeReviewCount(9);
+  assert.equal(await evaluate(`document.body.innerText.includes('Прихований відгук')`), false);
+  await click('Згорнути');
+  await seeReviewCount(6);
+
+  await navigate('/');
+  await visible('Каталог домашніх страв', '/');
+  await changeAccount('buyer');
+  const heldActivity = Promise.withResolvers();
+  heldProfileActivity = { promise: heldActivity.promise, release: heldActivity.resolve, requested: false };
+  await navigate('/profile');
+  await waitFor(() => heldProfileActivity.requested, 'pending buyer statistics');
+  await visible('Завантажуємо статистику…', '/profile');
+  await changeAccount('cook');
+  heldProfileActivity.release();
+  await metric('Мої страви', 1058);
+  await metric('Активні замовлення', 3);
+  await metric('Завершені замовлення', 12);
+  await visible('Отримано відгуків: 814', '/profile');
+  await visible('Отриманий відгук кухаря.', '/profile');
+  assert.equal(await evaluate(`document.body.innerText.includes('Приватна історія відгуків покупця.')`), false);
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 1, mobile: true });
+  assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+
+  profileActivityFixture.cook['eq.active'] = undefined;
+  profileActivityFixture.rating = { rating: null, review_count: 0 };
+  profileActivityFixture.reviews.cook = [];
+  const profileTime = await evaluate('performance.timeOrigin');
+  await cdp('Page.reload');
+  await waitFor(async () => {
+    try { return (await evaluate('performance.timeOrigin')) !== profileTime; } catch { return false; }
+  }, 'profile activity reload');
+  await metric('Активні замовлення', 'Недоступно');
+  await metric('Рейтинг', 'Ще немає оцінок');
+  await metric('Мої страви', 1058);
+  await visible('Відгуків поки немає.', '/profile');
+  await visible('Частина даних тимчасово недоступна.', '/profile');
+  profileActivityFixture.cook['eq.active'] = 0;
+  await click('Оновити дані профілю');
+  await metric('Активні замовлення', 0);
+
+  await changeAccount('moderator');
+  await metric('Очікують модерації', 9);
+  await metric('Усього перевірено', 1401);
+  assert.equal(await evaluate(`document.body.innerText.includes('Останні відгуки')`), false);
+  await click('Вийти з акаунта');
+  await visible('Вхід до облікового запису', '/login');
+  assert.deepEqual(await localData(), original);
+  console.log('PASS — profile layout, exact counts, 119-review pagination with retry, collapse and retained history, buyer/cook privacy, reload and logout.');
 } finally {
   for (const hold of heldProfiles.values()) hold.release();
   heldProfileWrite?.release();
+  heldProfileActivity?.release();
+  heldReviewPage?.release();
   socket?.close();
   browser?.kill();
   await app.close();

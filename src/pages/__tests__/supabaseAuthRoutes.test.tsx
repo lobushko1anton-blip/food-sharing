@@ -69,11 +69,29 @@ it('isolates all server routes from local subject data and map session state', (
   expect(html).toContain(account.email);
   expect(html).toContain(account.bio);
   expect(html).toContain('Редагувати профіль');
-  expect(html).not.toMatch(/Статистика|legacy-private-row/);
+  expect(html).toContain('Статистика');
+  expect(html).toContain('Завантажуємо статистику');
+  expect(html).toContain('Налаштування');
+  expect(html).toContain('Картка користувача');
+  expect(html).not.toMatch(/Мої страви|legacy-private-row/);
   expect(getItem.mock.calls.every(([key]) => key === 'food_sharing_supabase_theme')).toBe(true);
   expect(setItem).not.toHaveBeenCalled();
   expect(getMapSession).not.toHaveBeenCalled();
   expect(setMapSession).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['buyer', 'Активні бронювання', 'Мої страви'],
+  ['cook', 'Мої страви', 'Залишені відгуки'],
+  ['moderator', 'Усього перевірено', 'Останні відгуки'],
+] as const)('uses the shared profile layout and the right activity labels for %s', (role, included, excluded) => {
+  const html = render('/profile', { ...actions, status: 'authenticated', user: { ...account, role } });
+  expect(html).toContain(included);
+  expect(html).not.toContain(excluded);
+  for (const section of ['Картка користувача', 'Налаштування', 'Статистика', 'Особиста інформація']) {
+    expect(html).toContain(section);
+  }
+  expect(html).not.toMatch(/>0<|legacy-private-row/);
 });
 
 it('does not boot either data mode when VITE_DATA_MODE is invalid', () => {

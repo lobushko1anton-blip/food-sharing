@@ -59,14 +59,20 @@ function ReviewCard({ review, showDishLink }: { review: Review; showDishLink: bo
   </article>;
 }
 
-export function ReviewsSection({ reviews, title, emptyMessage, className, id, showDishLink = false, summary }: {
+export type ReviewHistoryControls = {
+  expanded: boolean; hasMore: boolean; loading: boolean; error: boolean;
+  onToggle: () => void; onRetry: () => void;
+};
+
+export function ReviewsSection({ reviews, title, emptyMessage, className, id, showDishLink = false, summary, history }: {
   reviews: readonly Review[]; title: string; emptyMessage: string; className: string; id?: string;
-  showDishLink?: boolean; summary?: string;
+  showDishLink?: boolean; summary?: string; history?: ReviewHistoryControls;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const [localExpanded, setLocalExpanded] = useState(false);
+  const expanded = history?.expanded ?? localExpanded;
   const headingId = useId();
   const listId = useId();
-  const hasMore = reviews.length > defaultVisibleCount;
+  const hasMore = reviews.length > defaultVisibleCount || history?.hasMore || history?.expanded;
   const visible = expanded ? reviews : reviews.slice(0, defaultVisibleCount);
 
   return <section id={id} tabIndex={id ? -1 : undefined} aria-labelledby={headingId} className={className}>
@@ -77,7 +83,7 @@ export function ReviewsSection({ reviews, title, emptyMessage, className, id, sh
         </h2>
         {summary && <p className="page-subtitle mt-1 text-sm">{summary}</p>}
       </div>
-      {hasMore && <button type="button" onClick={() => setExpanded(current => !current)}
+      {hasMore && <button type="button" onClick={history?.onToggle ?? (() => setLocalExpanded(current => !current))}
         aria-controls={listId} aria-expanded={expanded}
         className="min-h-10 rounded-xl border border-brand-700/50 bg-white px-3 py-2 text-sm font-semibold text-brand-700 dark:bg-slate-800 dark:text-brand-400">
         {expanded ? 'Згорнути' : `Показати всі відгуки${showDishLink ? '' : ` (${reviews.length})`}`}
@@ -86,5 +92,10 @@ export function ReviewsSection({ reviews, title, emptyMessage, className, id, sh
     {visible.length ? <div id={listId} className="grid items-start gap-3 sm:grid-cols-2">
       {visible.map(review => <ReviewCard key={review.id} review={review} showDishLink={showDishLink}/>)}
     </div> : <p className={showDishLink ? 'text-sm text-slate-600 dark:text-slate-300' : 'panel'}>{emptyMessage}</p>}
+    {expanded && history?.loading && <p role="status" className="page-subtitle">Завантажуємо решту відгуків…</p>}
+    {expanded && history?.error && <div className="flex flex-wrap items-baseline gap-2 text-sm">
+      <p role="alert">Не вдалося завантажити решту відгуків.</p>
+      <button type="button" className={controlClass} onClick={history.onRetry}>Повторити завантаження</button>
+    </div>}
   </section>;
 }
