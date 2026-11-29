@@ -1,7 +1,8 @@
-import { createContext, useContext, useMemo } from 'react';
+import { createContext, useContext, useMemo, useState } from 'react';
 import { Outlet } from 'react-router-dom';
 import { DishReadError } from '../components/dishes/DishReadStatus';
 import { SupabaseDishImage } from '../components/dishes/SupabaseDishImage';
+import { createMapPhotoCache, SupabaseMapPhoto } from '../components/map/SupabaseMapPhoto';
 import { useNow } from '../hooks/useNow';
 import { useAuth } from '../context/AuthContext';
 import { useSupabaseDishRead } from '../hooks/useSupabaseDishRead';
@@ -61,7 +62,10 @@ export function SupabaseCatalogPage() {
 
 export function SupabaseMapPage() {
   const { photos, sellers, retry, ...view } = useCatalogView();
-  return <MapView {...view} refreshDishes={retry} renderPhoto={(dish, className) =>
-    <SupabaseDishImage photo={photos.get(dish.id)} alt="" className={className} />
-  } />;
+  // The map session remounts this page whenever the verified account changes.
+  const [acquirePhoto] = useState(createMapPhotoCache);
+  return <MapView {...view} refreshDishes={retry}
+    renderPinPhoto={dish => <SupabaseMapPhoto path={photos.get(dish.id)?.storagePath} acquire={acquirePhoto} pin />}
+    renderPhoto={(dish, className) => <SupabaseMapPhoto path={photos.get(dish.id)?.storagePath} acquire={acquirePhoto} className={className} />}
+  />;
 }

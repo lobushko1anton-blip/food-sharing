@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import type { Dish } from '../../types/dish';
 
 type Props = {
@@ -7,10 +7,17 @@ type Props = {
   active: boolean;
   style: CSSProperties;
   onClick: () => void;
+  photo?: ReactNode;
 };
 
+export function DishMapPinPhoto({ src, onError }: { src?: string | null; onError?: () => void }) {
+  return src ? <span className="absolute top-[8px] left-1/2 -translate-x-1/2 size-[32px] overflow-hidden rounded-full border-[2px] border-white bg-white">
+    <img src={src} alt="" loading="lazy" draggable={false} className="w-full h-full object-cover" onError={onError} />
+  </span> : <span className="absolute top-[10px] left-1/2 -translate-x-1/2 size-[28px] grid place-items-center rounded-full bg-white text-brand-700 text-xl font-bold">•</span>;
+}
+
 /** The bottom of the SVG (x=25, y=58) is the geographic anchor. */
-export function DishMapPin({ dish, count, active, style, onClick }: Props) {
+export function DishMapPin({ dish, count, active, style, onClick, photo }: Props) {
   const isCluster = count > 1;
   return <button
     type="button"
@@ -32,9 +39,7 @@ export function DishMapPin({ dish, count, active, style, onClick }: Props) {
         />
       </svg>
       {isCluster ? <span className="absolute top-[9px] left-1/2 -translate-x-1/2 flex items-center justify-center size-[31px] rounded-full bg-white text-brand-700 border-2 border-brand-200 text-sm font-extrabold shadow-sm">{count > 99 ? '99+' : count}</span>
-        : dish?.imageUrl ? <span className="absolute top-[8px] left-1/2 -translate-x-1/2 size-[32px] overflow-hidden rounded-full border-[2px] border-white bg-white">
-          <img src={dish.imageUrl} alt="" loading="lazy" draggable={false} className="w-full h-full object-cover" />
-        </span> : <span className="absolute top-[10px] left-1/2 -translate-x-1/2 size-[28px] grid place-items-center rounded-full bg-white text-brand-700 text-xl font-bold">•</span>}
+        : photo ?? <DishMapPinPhoto src={dish?.imageUrl} />}
       {active && <span className="absolute top-[-5px] right-[-5px] size-[14px] rounded-full border-[3px] border-white bg-brand-400 shadow" aria-hidden="true" />}
     </span>
   </button>;

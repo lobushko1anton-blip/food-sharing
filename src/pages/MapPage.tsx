@@ -41,8 +41,9 @@ export function MapPage() {
   return <MapView dishes={dishes} now={now} />;
 }
 
-export function MapView({ dishes, now, renderPhoto, resultsStatus, hideResults, refreshDishes }: {
+export function MapView({ dishes, now, renderPhoto, renderPinPhoto, resultsStatus, hideResults, refreshDishes }: {
   dishes: Dish[]; now: number; renderPhoto?: (dish: Dish, className: string) => ReactNode;
+  renderPinPhoto?: (dish: Dish) => ReactNode;
   resultsStatus?: ReactNode; hideResults?: boolean; refreshDishes?: () => void;
 }) {
   const [{ camera, filters, radius, sortOverride }, setSession] = useMapSession();
@@ -276,6 +277,7 @@ export function MapView({ dishes, now, renderPhoto, resultsStatus, hideResults, 
             const isGroup = clusterDishes.length > 1;
             const current = clusterDishes[0];
             return <DishMapPin key={cluster.key} dish={isGroup ? undefined : current} count={clusterDishes.length}
+              photo={!isGroup && current ? renderPinPhoto?.(current) : undefined}
               active={cluster.ids.includes(selected ?? '') || openClusterKey === cluster.key}
               style={{ left: `calc(50% + ${cluster.x}px)`, top: `calc(50% + ${cluster.y}px)` }}
               onClick={() => { if (isGroup) setOpenClusterKey(cluster.key); else if (current) chooseDish(current.id, false); }} />;

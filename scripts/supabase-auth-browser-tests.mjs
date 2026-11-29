@@ -39,6 +39,7 @@ let expectedRedirect;
 let catalogRows = [];
 let heldCatalog;
 let heldDishPhoto;
+const mapPhotoReads = [];
 const catalogOffsets = [];
 const photoPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jkS0AAAAASUVORK5CYII=', 'base64');
 const cookId = identities.get('cook').user.id;
@@ -158,6 +159,15 @@ async function simulateAuth(request, response, next) {
       assert.deepEqual(ids, [cookId]);
       return json(response, [{ seller_id: cookId, seller_display_name: 'Публічний Кухар',
         ...(profileActivityFixture?.rating ?? { rating: 4.5, review_count: 2 }) }]);
+    }
+    const mapPhoto = /^\/storage\/v1\/object\/dish-photos\/fixture\/(map-cover|map-replacement|map-denied)\.png$/.exec(url.pathname)?.[1];
+    if (mapPhoto) {
+      assert.equal(request.method, 'GET');
+      const role = [...identities.values()].find(entry => request.headers.authorization === `Bearer ${entry.session.access_token}`)?.role;
+      mapPhotoReads.push({ photo: mapPhoto, role: role ?? 'guest' });
+      if (mapPhoto === 'map-denied') return json(response, { message: 'Fixture photo unavailable' }, 403);
+      response.writeHead(200, { 'Content-Type': 'image/png' });
+      return response.end(photoPng);
     }
     if (url.pathname === '/storage/v1/object/dish-photos/fixture/first.png') {
       assert.equal(request.method, 'GET');
@@ -829,8 +839,23 @@ try {
   await visible(near.title, '/');
   assert.equal(await evaluate(`document.body.innerText.includes(${JSON.stringify(far.title)})`), false);
 
+  const originalMapRows = catalogRows;
+  const originalMapPhotos = near.dish_photos;
+  near.dish_photos = [{ ...originalMapPhotos[0], storage_path: 'fixture/map-cover.png' }];
   await navigate('/map');
   await visible('2 на мапі', '/map');
+  const pinSelector = dish => JSON.stringify(`button[aria-label="Показати страву «${dish.title}» на мапі"]`);
+  const nearPin = pinSelector(near);
+  const imageInPin = selector => evaluate(`document.querySelector(${selector})?.querySelector('img')?.src ?? null`);
+  const visiblePinImage = selector => evaluate(`Boolean(document.querySelector(${selector})?.querySelector('img[src^="blob:"]')?.naturalWidth)`);
+  const popupPhoto = () => evaluate(`[...document.querySelectorAll('[role="dialog"]')].find(dialog => dialog.offsetWidth > 0)?.querySelector('img')?.src ?? null`);
+  const scrollMap = () => evaluate(`document.querySelector('[aria-label^="Інтерактивна мапа"]').scrollIntoView({ block: 'center', behavior: 'instant' })`);
+  await scrollMap();
+  await waitFor(() => visiblePinImage(nearPin), 'guest map marker decodes its cover');
+  assert.equal(await evaluate(`document.querySelector(${nearPin}).offsetWidth`), 50);
+  assert.equal(await evaluate(`document.querySelector(${nearPin}).offsetHeight`), 60);
+  assert.equal(await evaluate(`document.querySelector(${pinSelector(far)}).innerText.trim()`), '•');
+  assert.deepEqual(mapPhotoReads.filter(read => read.photo === 'map-cover'), [{ photo: 'map-cover', role: 'guest' }]);
   await cdp('Browser.setPermission', { origin, setting: 'denied', permission: { name: 'geolocation' } });
   await evaluate(`(() => {
     const fetchFixture = window.fetch;
@@ -869,11 +894,45 @@ try {
   await evaluate(`document.querySelector('[aria-label^="Показати страву"]').click()`);
   await visible('Вибрано', '/map');
   assert.equal(await evaluate(`document.querySelector('[aria-label^="Показати страву"]').getAttribute('aria-pressed')`), 'true');
+  await waitFor(async () => (await popupPhoto()) !== null, 'desktop map popup displays the cover');
+  const guestCover = await imageInPin(nearPin);
+  assert.equal(await popupPhoto(), guestCover);
   await cdp('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 1, mobile: true });
   await waitFor(() => evaluate(`[...document.querySelectorAll('[role="dialog"]')].some(dialog => dialog.offsetWidth > 0)`),
     'selected dish dock at a mobile width');
+  await waitFor(async () => (await popupPhoto()) === guestCover, 'mobile dock shares the pin cover');
   assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+  assert.equal(mapPhotoReads.filter(read => read.photo === 'map-cover').length, 1);
   await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+
+  await evaluate(`(() => {
+    const revoke = URL.revokeObjectURL.bind(URL);
+    window.revokedMapCovers = [];
+    URL.revokeObjectURL = url => { window.revokedMapCovers.push(url); revoke(url); };
+  })()`);
+  const wasMapCoverRevoked = url => evaluate(`window.revokedMapCovers.includes(${JSON.stringify(url)})`);
+  await changeAccount('moderator');
+  await waitFor(() => wasMapCoverRevoked(guestCover), 'guest map cover released at sign-in');
+  await waitFor(() => mapPhotoReads.some(read => read.photo === 'map-cover' && read.role === 'moderator'), 'authorized map cover download');
+  await waitFor(() => visiblePinImage(nearPin), 'authorized map marker decodes its cover');
+  const signedInCover = await imageInPin(nearPin);
+  assert.notEqual(signedInCover, guestCover);
+  assert.equal(mapPhotoReads.filter(read => read.photo === 'map-cover' && read.role === 'moderator').length, 1);
+
+  const deniedDish = dishRow('map-denied', 'Страва з недоступною обкладинкою', { latitude: 50.04, longitude: 36.235 });
+  deniedDish.dish_photos = [{ ...originalMapPhotos[0], dish_id: deniedDish.id, storage_path: 'fixture/map-denied.png' }];
+  near.dish_photos = [{ ...originalMapPhotos[0], id: 'replacement', storage_path: 'fixture/map-replacement.png' }];
+  catalogRows = [near, deniedDish];
+  await click('Оновити мапу');
+  await waitFor(() => wasMapCoverRevoked(signedInCover), 'old map cover released on refresh');
+  await waitFor(() => mapPhotoReads.some(read => read.photo === 'map-denied'), 'map tried unavailable Storage cover');
+  await waitFor(() => visiblePinImage(nearPin), 'replacement cover is decoded on the same pin');
+  assert.notEqual(await imageInPin(nearPin), signedInCover);
+  assert.equal(await evaluate(`document.querySelector(${pinSelector(deniedDish)}).innerText.trim()`), '•');
+  assert.equal(await evaluate(`Boolean(document.querySelector(${pinSelector(far)}))`), false);
+  near.dish_photos = originalMapPhotos;
+  catalogRows = originalMapRows;
+  console.log('PASS — map cover renders in the original pin, shares one download with both popup layouts, handles absent and denied photos, refreshes the cover and list, and revokes guest and previous URLs.');
 
   await navigate('/dishes/fixture-draft');
   await visible('Страву не знайдено', '/dishes/fixture-draft');
