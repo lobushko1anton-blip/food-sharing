@@ -51,7 +51,7 @@ function mockClient() {
   privateQuery.overrideTypes.mockResolvedValue({ data: details, error: null });
   const roleHeader = vi.fn().mockResolvedValue({ data: 'cook', error: null });
   const unsubscribe = vi.fn();
-  let listener: ((event: AuthChangeEvent) => void) | undefined;
+  let listener: ((event: AuthChangeEvent, activeSession: typeof session | null) => void) | undefined;
   const client = {
     auth: {
       signUp: vi.fn().mockResolvedValue({ data: { user: identity, session: null }, error: null }),
@@ -59,7 +59,7 @@ function mockClient() {
       signOut: vi.fn().mockResolvedValue({ error: null }),
       getSession: vi.fn().mockResolvedValue({ data: { session }, error: null }),
       getUser: vi.fn().mockResolvedValue({ data: { user: identity }, error: null }),
-      onAuthStateChange: vi.fn((callback: (event: AuthChangeEvent) => void) => {
+      onAuthStateChange: vi.fn((callback: NonNullable<typeof listener>) => {
         listener = callback;
         return { data: { subscription: { unsubscribe } } };
       }),
@@ -72,7 +72,8 @@ function mockClient() {
     rpc: vi.fn().mockReturnValue({ setHeader: roleHeader }),
   };
   vi.mocked(getSupabaseClient).mockReturnValue(client as unknown as SupabaseClient);
-  return { ...client, publicQuery, privateQuery, roleHeader, unsubscribe, emit: (event: AuthChangeEvent) => listener?.(event) };
+  return { ...client, publicQuery, privateQuery, roleHeader, unsubscribe,
+    emit: (event: AuthChangeEvent, activeSession: typeof session | null = session) => listener?.(event, activeSession) };
 }
 
 let mock: ReturnType<typeof mockClient>;
@@ -241,6 +242,35 @@ describe('supabaseAuthService', () => {
     await vi.runAllTimersAsync();
 
     expect(onState.mock.calls).toEqual([[{ status: 'loading' }], [{ status: 'signed_out' }]]);
+    stop();
+  });
+
+  it('прибирає старий профіль одразу при зміні UUID і відкидає запізнілу перевірку', async () => {
+    vi.useFakeTimers();
+    const onState = vi.fn();
+    const stop = supabaseAuthService.subscribe(onState);
+    mock.emit('INITIAL_SESSION');
+    await vi.runAllTimersAsync();
+    expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'authenticated', user: expect.objectContaining({ id: identity.id }) }));
+
+    let release!: (result: { data: string; error: null }) => void;
+    mock.roleHeader.mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+    mock.emit('TOKEN_REFRESHED');
+    expect(onState).toHaveBeenCalledTimes(2);
+    await vi.runAllTimersAsync();
+
+    const other = { ...identity, id: '00000000-0000-4000-8000-000000000002', email: 'other@example.test' };
+    const nextSession = { user: other, access_token: 'second-fixture-token' };
+    mock.auth.getSession.mockResolvedValue({ data: { session: nextSession }, error: null });
+    mock.auth.getUser.mockResolvedValue({ data: { user: other }, error: null });
+    mock.roleHeader.mockResolvedValue({ data: 'buyer', error: null });
+    mock.emit('SIGNED_IN', nextSession);
+    expect(onState).toHaveBeenLastCalledWith({ status: 'loading' });
+    await vi.runAllTimersAsync();
+    expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'authenticated', user: expect.objectContaining({ id: other.id, role: 'buyer' }) }));
+    release({ data: 'cook', error: null });
+    await vi.runAllTimersAsync();
+    expect(onState).toHaveBeenCalledTimes(4);
     stop();
   });
 });

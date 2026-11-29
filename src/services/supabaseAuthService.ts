@@ -158,20 +158,28 @@ function subscribe(onChange: (state: SupabaseAuthState) => void): () => void {
 
   let subscribed = true;
   let revision = 0;
+  let verifiedUserId: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const { data: { subscription } } = client.auth.onAuthStateChange((event) => {
+  const { data: { subscription } } = client.auth.onAuthStateChange((event, session) => {
     if (!subscribed) return;
     const current = ++revision;
     clearTimeout(timer);
+    if (event === 'SIGNED_OUT') {
+      verifiedUserId = undefined;
+      onChange(signedOut);
+      return;
+    }
+    if (event !== 'INITIAL_SESSION' && (!session || session.user.id !== verifiedUserId)) {
+      verifiedUserId = undefined;
+      onChange({ status: 'loading' });
+    }
     // Leave the SDK callback before reading Auth or PostgREST.
     timer = setTimeout(async () => {
-      if (event === 'SIGNED_OUT') {
-        onChange(signedOut);
-        return;
-      }
-      if (event !== 'INITIAL_SESSION') onChange({ status: 'loading' });
       const state = await restoreSession();
-      if (subscribed && current === revision) onChange(state);
+      if (subscribed && current === revision) {
+        verifiedUserId = state.status === 'authenticated' ? state.user.id : undefined;
+        onChange(state);
+      }
     }, 0);
   });
 

@@ -13,6 +13,7 @@ export function getSupabaseClient(): SupabaseClient {
     throw new Error('У VITE_SUPABASE_PUBLISHABLE_KEY має бути публічний ключ Supabase з префіксом sb_publishable_.');
   }
 
-  client ??= createClient(url, publishableKey);
+  // An email link confirms the account in Auth. Only a password sign-in or sign-up response may start a new browser session.
+  client ??= createClient(url, publishableKey, { auth: { detectSessionInUrl: false } });
   return client;
 }

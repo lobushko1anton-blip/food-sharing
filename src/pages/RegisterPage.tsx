@@ -1,8 +1,9 @@
-import { useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useRef, useState, type FormEvent } from 'react';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { ChefHat, ShoppingBag } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { AuthShell } from '../components/auth/AuthShell';
+import { AuthSessionNotice } from '../components/auth/AuthSessionNotice';
 import { FieldError, authFieldClass } from '../components/ui/FieldError';
 import type { RegisterableRole } from '../types/user';
 
@@ -17,12 +18,17 @@ export function RegisterPage() {
   const [role, setRole] = useState<RegisterableRole>('buyer');
   const [errors, setErrors] = useState<Errors>({});
   const [formError, setFormError] = useState('');
-  const { register } = useAuth();
+  const [pending, setPending] = useState(false);
+  const [confirmationRequired, setConfirmationRequired] = useState(false);
+  const submitting = useRef(false);
+  const { mode, status, register } = useAuth();
   const navigate = useNavigate();
   const clear = (key: Fields) => {setErrors(e => ({...e,[key]:undefined}));setFormError('');};
 
-  const submit = (event: FormEvent) => {
+  const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (submitting.current || confirmationRequired || status === 'loading') return;
+    setFormError('');
     const next: Errors = {};
     if (!name.trim()) next.name = 'Введіть ваше ім’я.';
     if (!email.trim()) next.email = 'Введіть електронну пошту.';
@@ -32,10 +38,23 @@ export function RegisterPage() {
     if (!confirmPassword) next.confirm = 'Підтвердіть пароль.';
     else if (password !== confirmPassword) next.confirm = 'Паролі не збігаються.';
     if (Object.keys(next).length) {setErrors(next);return;}
-    const result = register({name,email,password,confirmPassword,role});
-    if (result.ok) navigate('/');
-    else if (result.error?.includes('поштою')) setErrors({email:result.error});
-    else setFormError(result.error || 'Не вдалося зареєструватися.');
+    submitting.current = true;
+    setPending(true);
+    try {
+      const result = await register({name,email,password,confirmPassword,role});
+      if (result.status === 'error') {
+        if (mode === 'local' && result.message.includes('поштою')) setErrors({email: result.message});
+        else setFormError(result.message);
+        return;
+      }
+      setPassword('');
+      setConfirmPassword('');
+      if (result.status === 'confirmation_required') setConfirmationRequired(true);
+      else if (mode === 'local') navigate('/');
+    } finally {
+      submitting.current = false;
+      setPending(false);
+    }
   };
 
   const field = (id: Fields, label: string, type: string, value: string, update: (v:string)=>void, placeholder: string, autoComplete: string) =>
@@ -44,8 +63,14 @@ export function RegisterPage() {
       <FieldError id={`register-${id}`} message={errors[id]}/>
     </div>;
 
+  if (mode === 'supabase' && status === 'authenticated') return <Navigate to="/profile" replace />;
+
   return <AuthShell title="Створення облікового запису" variant="register">
-    <form noValidate onSubmit={submit} className="flex flex-col gap-2.5 sm:gap-3">
+    <AuthSessionNotice />
+    {confirmationRequired ? <p role="status" className="text-sm">
+      Перевірте електронну пошту та відкрийте посилання для підтвердження. Потім увійдіть зі своїм паролем.
+    </p> :
+    <form noValidate onSubmit={submit} aria-busy={pending} className="flex flex-col gap-2.5 sm:gap-3">
       {field('name', 'Ім’я', 'text', name, setName, 'Як вас звати?', 'name')}
       {field('email', 'Електронна пошта', 'email', email, setEmail, 'Введіть електронну пошту', 'email')}
       {field('password', 'Пароль', 'password', password, setPassword, 'Мінімум 6 символів', 'new-password')}
@@ -57,8 +82,8 @@ export function RegisterPage() {
         </div>
       </fieldset>
       {formError&&<p role="alert" className="text-sm text-[#d42323] dark:text-red-300">{formError}</p>}
-      <button type="submit" className="btn-brand w-full">Зареєструватися</button>
-    </form>
+      <button type="submit" disabled={pending || status === 'loading'} className="btn-brand w-full disabled:opacity-60">Зареєструватися</button>
+    </form>}
     <p className="text-sm font-semibold">Вже маєте обліковий запис? <Link to="/login" className="text-brand-700 underline dark:text-brand-400">Увійти</Link></p>
   </AuthShell>;
 }

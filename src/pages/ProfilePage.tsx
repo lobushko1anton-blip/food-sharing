@@ -87,7 +87,9 @@ function AccountProfile({ user }: { user: User }) {
         </section>
         <section className={`${card} order-2 space-y-3`}>
           <h2 className="text-xl font-semibold">Налаштування</h2>
-          <button type="button" className="btn-brand w-full gap-2" onClick={() => { logout(); navigate('/login'); }}>
+          <button type="button" className="btn-brand w-full gap-2" onClick={async () => {
+            if ((await logout()).status === 'success') navigate('/login');
+          }}>
             <LogOut size={17} aria-hidden="true"/> Вийти з акаунта
           </button>
         </section>

@@ -1,9 +1,12 @@
 import type { FC } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { ThemeProvider } from './context/ThemeContext';
-import { AuthProvider } from './context/AuthContext';
+import { AuthProvider, type DataMode } from './context/AuthContext';
 import { MainLayout } from './components/layout/MainLayout';
+import { SupabaseLayout } from './components/layout/SupabaseLayout';
 import { RoleRoute } from './components/RoleRoute';
+import { AuthCallbackPage } from './pages/AuthCallbackPage';
+import { SupabaseAccountPage } from './pages/SupabaseAccountPage';
 import { CatalogPage } from './pages/CatalogPage';
 import { DishDetailsPage } from './pages/DishDetailsPage';
 import { LoginPage } from './pages/LoginPage';
@@ -21,73 +24,90 @@ import { MessagesPage } from './pages/MessagesPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { ReviewPage } from './pages/ReviewPage';
+import { authCallbackPath } from './utils/authNavigation';
+
+function LocalRoutes() {
+  return <Routes>
+    <Route path="/login" element={<LoginPage />} />
+    <Route path="/register" element={<RegisterPage />} />
+    <Route element={<MainLayout />}>
+      <Route path="/" element={<CatalogPage />} />
+      <Route path="/dishes/:id" element={<DishDetailsPage />} />
+      <Route path="/map" element={<MapPage />} />
+      <Route path="/messages" element={<MessagesPage />} />
+      <Route path="/notifications" element={<NotificationsPage />} />
+      <Route path="/profile" element={<ProfilePage />} />
+      <Route path="/review/:id" element={<ReviewPage />} />
+      <Route path="/dishes/:id/book" element={<BookingPage />} />
+      <Route path="/my-bookings" element={<MyBookingsPage />} />
+      <Route element={<RoleRoute allowedRole="cook" />}>
+        <Route path="/orders" element={<OrdersPage />} />
+        <Route path="/my-dishes" element={<MyDishesPage />} />
+        <Route path="/my-dishes/new" element={<DishFormPage />} />
+        <Route path="/my-dishes/:id/edit" element={<DishFormPage />} />
+      </Route>
+      <Route element={<RoleRoute allowedRole="moderator" />}>
+        <Route path="/moderation" element={<ModerationPage />} />
+        <Route path="/moderation/:id" element={<ModerationDetailsPage />} />
+      </Route>
+      <Route path="*" element={<NotFoundPage />} />
+    </Route>
+  </Routes>;
+}
+
+function PendingSection() {
+  return <section className="panel"><h1 className="text-xl font-semibold">Розділ ще не підключено</h1></section>;
+}
+
+function SupabaseRoutes() {
+  return <Routes>
+    <Route path="/login" element={<LoginPage />} />
+    <Route path="/register" element={<RegisterPage />} />
+    <Route path={authCallbackPath} element={<AuthCallbackPage />} />
+    <Route element={<SupabaseLayout />}>
+      <Route path="/" element={<PendingSection />} />
+      <Route path="/map" element={<PendingSection />} />
+      <Route path="/dishes/:id" element={<PendingSection />} />
+      <Route element={<RoleRoute />}>
+        <Route path="/profile" element={<SupabaseAccountPage />} />
+        <Route path="/messages" element={<PendingSection />} />
+        <Route path="/notifications" element={<PendingSection />} />
+      </Route>
+      <Route element={<RoleRoute allowedRole="buyer" />}>
+        <Route path="/dishes/:id/book" element={<PendingSection />} />
+        <Route path="/my-bookings" element={<PendingSection />} />
+        <Route path="/review/:id" element={<PendingSection />} />
+      </Route>
+      <Route element={<RoleRoute allowedRole="cook" />}>
+        <Route path="/my-dishes" element={<PendingSection />} />
+        <Route path="/my-dishes/new" element={<PendingSection />} />
+        <Route path="/my-dishes/:id/edit" element={<PendingSection />} />
+        <Route path="/orders" element={<PendingSection />} />
+      </Route>
+      <Route element={<RoleRoute allowedRole="moderator" />}>
+        <Route path="/moderation" element={<PendingSection />} />
+        <Route path="/moderation/:id" element={<PendingSection />} />
+      </Route>
+      <Route path="*" element={<NotFoundPage />} />
+    </Route>
+  </Routes>;
+}
+
+export function AppRoutes({ mode }: { mode: DataMode }) {
+  return mode === 'local' ? <LocalRoutes /> : <SupabaseRoutes />;
+}
 
 export const App: FC = () => {
-  return (
-    <ThemeProvider>
-      <AuthProvider>
-        <BrowserRouter>
-          <Routes>
-            <Route path="/login" element={<LoginPage />} />
-            <Route path="/register" element={<RegisterPage />} />
-            <Route element={<MainLayout />}>
-              <Route path="/" element={<CatalogPage />} />
-              <Route path="/dishes/:id" element={<DishDetailsPage />} />
-              <Route path="/map" element={<MapPage />} />
-              <Route path="/messages" element={<MessagesPage />} />
-              <Route path="/notifications" element={<NotificationsPage />} />
-              <Route path="/profile" element={<ProfilePage />} />
-              <Route path="/review/:id" element={<ReviewPage />} />
-              <Route path="/orders" element={<RoleRoute allowedRole="cook"><OrdersPage /></RoleRoute>} />
-              <Route path="/dishes/:id/book" element={<BookingPage />} />
-              <Route path="/my-bookings" element={<MyBookingsPage />} />
-              <Route
-                path="/my-dishes"
-                element={
-                  <RoleRoute allowedRole="cook">
-                    <MyDishesPage />
-                  </RoleRoute>
-                }
-              />
-              <Route
-                path="/my-dishes/new"
-                element={
-                  <RoleRoute allowedRole="cook">
-                    <DishFormPage />
-                  </RoleRoute>
-                }
-              />
-              <Route
-                path="/my-dishes/:id/edit"
-                element={
-                  <RoleRoute allowedRole="cook">
-                    <DishFormPage />
-                  </RoleRoute>
-                }
-              />
-              <Route
-                path="/moderation"
-                element={
-                  <RoleRoute allowedRole="moderator">
-                    <ModerationPage />
-                  </RoleRoute>
-                }
-              />
-              <Route
-                path="/moderation/:id"
-                element={
-                  <RoleRoute allowedRole="moderator">
-                    <ModerationDetailsPage />
-                  </RoleRoute>
-                }
-              />
-              <Route path="*" element={<NotFoundPage />} />
-            </Route>
-          </Routes>
-        </BrowserRouter>
-      </AuthProvider>
-    </ThemeProvider>
-  );
+  const mode = import.meta.env.VITE_DATA_MODE ?? 'local';
+  if (mode !== 'local' && mode !== 'supabase') return <main className="mx-auto max-w-3xl px-5 py-8">
+    <p className="panel" role="alert">Некоректна конфігурація VITE_DATA_MODE. Вкажіть local або supabase.</p>
+  </main>;
+
+  return <ThemeProvider mode={mode}>
+    <AuthProvider mode={mode}>
+      <BrowserRouter><AppRoutes mode={mode} /></BrowserRouter>
+    </AuthProvider>
+  </ThemeProvider>;
 };
 
 export default App;

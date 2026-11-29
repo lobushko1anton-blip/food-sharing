@@ -8,12 +8,12 @@ interface ThemeContextValue {
   toggleTheme: () => void;
 }
 
-const THEME_STORAGE_KEY = 'food_sharing_theme';
 const ThemeContext = createContext<ThemeContextValue | undefined>(undefined);
 
-export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+export const ThemeProvider: React.FC<{ children: React.ReactNode; mode?: 'local' | 'supabase' }> = ({ children, mode = 'local' }) => {
+  const themeKey = mode === 'supabase' ? 'food_sharing_supabase_theme' : 'food_sharing_theme';
   const [theme, setTheme] = useState<Theme>(() => {
-    const saved = storageService.get<Theme | null>(THEME_STORAGE_KEY, null);
+    const saved = storageService.get<Theme | null>(themeKey, null);
     if (saved === 'light' || saved === 'dark') return saved;
     return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   });
@@ -25,8 +25,8 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } else {
       root.classList.remove('dark');
     }
-    storageService.set(THEME_STORAGE_KEY, theme);
-  }, [theme]);
+    storageService.set(themeKey, theme);
+  }, [theme, themeKey]);
 
   const toggleTheme = () => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
 
