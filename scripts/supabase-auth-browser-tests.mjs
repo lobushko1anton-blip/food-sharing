@@ -66,6 +66,12 @@ const chatSends = [];
 const openedChats = [];
 let loseChatReply = false;
 let heldChatHistory;
+const noticeRows = [];
+const noticeMarks = [];
+const expirationRefreshes = [];
+let failNoticeRead = false;
+let loseNoticeMarkReply = false;
+let heldNoticeRead;
 const moderationRows = new Map();
 const moderationJournal = [];
 const moderationWrites = [];
@@ -113,7 +119,8 @@ const app = await createServer({
         window.localModerationReads = [];
         Storage.prototype.getItem = function(key) {
           if (['food_sharing_moderation_v1', 'food_sharing_dishes_v1', 'food_sharing_current_user',
-            'food_sharing_registered_users_v1', 'food_sharing_messages_v1', 'food_sharing_bookings_v1'].includes(key)) {
+            'food_sharing_registered_users_v1', 'food_sharing_messages_v1', 'food_sharing_bookings_v1',
+            'food_sharing_notifications_v1'].includes(key)) {
             window.localModerationReads.push(key);
           }
           return get.call(this, key);
@@ -212,6 +219,47 @@ async function simulateAuth(request, response, next) {
     const chatHistory = id => chatMessages.filter(row => row.conversation_id === id)
       .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
     switch (url.pathname) {
+      case '/rest/v1/notifications': {
+        assert.equal(request.method, 'GET');
+        assert.equal(url.searchParams.get('recipient_id'), 'eq.' + user.id);
+        const kind = url.searchParams.get('kind')?.slice(4, -1).split(',');
+        const unread = url.searchParams.get('is_read') === 'eq.false';
+        let rows = noticeRows.filter(row => row.recipient_id === user.id
+          && (!kind || kind.includes(row.kind)) && (!unread || !row.is_read));
+        if (url.searchParams.get('select') === 'id') return json(response, rows.slice(0, 1).map(({ id }) => ({ id })));
+        assert.equal(url.searchParams.get('order'), 'created_at.desc,id.asc');
+        const created = url.searchParams.get('created_at');
+        const after = url.searchParams.get('id');
+        if (created?.startsWith('eq.')) rows = rows.filter(row => row.created_at === created.slice(3));
+        if (created?.startsWith('lt.')) rows = rows.filter(row => row.created_at < created.slice(3));
+        if (after?.startsWith('gt.')) rows = rows.filter(row => row.id > after.slice(3));
+        rows.sort((a, b) => b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id));
+        if (failNoticeRead) { failNoticeRead = false; return json(response, { message: 'Fixture read failure' }, 502); }
+        if (heldNoticeRead && !heldNoticeRead.requested) {
+          heldNoticeRead.requested = true;
+          await heldNoticeRead.promise;
+        }
+        if (!response.destroyed) return json(response, rows.slice(0, Number(url.searchParams.get('limit'))));
+        return;
+      }
+      case '/rest/v1/rpc/unread_notification_count':
+        return json(response, noticeRows.filter(row => row.recipient_id === user.id && !row.is_read).length);
+      case '/rest/v1/rpc/mark_notifications_read': {
+        const input = await readJson(request);
+        noticeMarks.push([user.id, input]);
+        const rows = noticeRows.filter(row => row.recipient_id === user.id && !row.is_read
+          && (input.p_notification_id === undefined || input.p_notification_id === row.id));
+        for (const row of rows) { row.is_read = true; row.read_at = new Date().toISOString(); }
+        if (loseNoticeMarkReply) {
+          loseNoticeMarkReply = false;
+          return json(response, { message: 'Response lost after marking' }, 502);
+        }
+        return json(response, rows.length);
+      }
+      case '/rest/v1/rpc/refresh_expiration_notifications':
+        assert.equal(role, 'cook');
+        expirationRefreshes.push(user.id);
+        return json(response, 0);
       case '/rest/v1/conversations': {
         assert.equal(request.method, 'GET');
         assert.equal(url.searchParams.get('last.limit'), '1');
@@ -739,6 +787,7 @@ try {
     food_sharing_current_user: '{"id":"local-id","name":"Local fixture"}', food_sharing_theme: '"dark"',
     food_sharing_dishes_v1: '[{"id":"local-dish","title":"Стара локальна страва"}]',
     food_sharing_messages_v1: '[{"id":"local-message"}]',
+    food_sharing_notifications_v1: '[{"id":"local-notice","title":"Старе локальне сповіщення"}]',
     food_sharing_registered_users_v1: JSON.stringify([{ id: 'local-id', password }]) };
   await evaluate(`Object.entries(${JSON.stringify(original)}).forEach(([key,value]) => localStorage.setItem(key,value))`);
   await type({ 'login-email': 'cook@example.test', 'login-password': password }, 2);
@@ -1754,6 +1803,109 @@ try {
   assert.equal(await evaluate(`Object.keys(sessionStorage).some(key => key.startsWith('food_sharing_expanded_message_groups_v1:'))`), false);
   assert.deepEqual(await localData(), original);
   console.log('PASS — messaging empty inbox, booking and dish links, shared participants, read receipts and counts, cursor history, retry UUID, sorting, F5, mobile navigation, account change and RLS-shaped isolation.');
+
+  await navigate('/notifications');
+  await visible('Поки немає сповіщень.', '/notifications');
+  const noticeDate = new Date().toISOString();
+  function addNotice(id, recipientId, title, fields = {}) {
+    noticeRows.push({ id, recipient_id: recipientId, kind: 'legacy', title, body: 'Синтетична подія',
+      event_key: 'synthetic:' + id, created_at: noticeDate, updated_at: noticeDate, is_read: false, read_at: null,
+      dish_id: null, dish_title: null, booking_id: null, booking_reference: null, conversation_id: null, message_id: null,
+      booking: null, conversation: null, dish: null, ...fields });
+  }
+  const dates = [0, 1].map(offset => new Date(Date.now() - (offset + 1) * 10000).toISOString());
+  for (let index = 0; index < 65; index++) {
+    const label = String(index).padStart(2, '0');
+    addNotice('test-notice-' + label, created.buyer_id, 'Сповіщення №' + label, { created_at: dates[Number(index >= 34)] });
+  }
+  addNotice('test-booking-notice', created.buyer_id, 'Синтетичне бронювання', { kind: 'booking_created',
+    booking_id: created.id, booking: created, dish_id: created.dish_id, booking_reference: created.reference });
+  const generalThread = [...chatRows.values()].find(row => row.booking_id === null && row.dish_id === chatDish.id);
+  addNotice('test-message-notice', cookId, 'Синтетичний діалог', { kind: 'message_received',
+    dish_id: chatDish.id, dish_title: chatDish.title, conversation_id: generalThread.id, conversation: generalThread, dish: chatDish });
+  addNotice('test-moderation-notice', cookId, 'Синтетичне рішення модерації', { kind: 'dish_approved',
+    dish_id: chatDish.id, dish_title: chatDish.title, dish: chatDish, created_at: dates[1] });
+  addNotice('test-expiration-notice', cookId, 'Синтетичний термін придатності', { kind: 'dish_expiring',
+    dish_id: chatDish.id, dish_title: chatDish.title, dish: chatDish });
+  addNotice('test-review-notice', cookId, 'Синтетичний відгук', { kind: 'review', dish_id: chatDish.id,
+    booking_id: 'test-review-booking', booking: { ...created, id: 'test-review-booking', dish_id: chatDish.id }, dish: chatDish });
+  addNotice('test-secret-notice', identities.get('moderator').user.id, 'Сповіщення іншого акаунта');
+  failNoticeRead = true;
+  await changeAccount('buyer');
+  await visible('Не вдалося завантажити сповіщення.', '/notifications');
+  await click('Спробувати ще раз');
+  const noticeCount = count => waitFor(() => evaluate(`Boolean(document.querySelector('[aria-label="Непрочитаних сповіщень: ${count}"]'))`), 'exact unread notice count ' + count);
+  const noticeTitles = () => evaluate(`[...document.querySelectorAll('main article h2')].map(element => element.textContent)`);
+  const noticeAction = (title, action, selector = 'button') => evaluate(`[...[...document.querySelectorAll('main article')]
+    .find(row => row.querySelector('h2').textContent === ${JSON.stringify(title)}).querySelectorAll(${JSON.stringify(selector)})]
+    .find(element => element.textContent.trim() === ${JSON.stringify(action)}).click()`);
+  await noticeCount(66);
+  assert.equal((await noticeTitles()).length, 30);
+  assert.equal((await noticeTitles())[0], 'Синтетичне бронювання');
+  await click('Старіші сповіщення');
+  await visible('Сповіщення №58', '/notifications');
+  await click('Старіші сповіщення');
+  await visible('Сповіщення №64', '/notifications');
+  assert.equal(new Set(await noticeTitles()).size, 66);
+  assert.equal((await noticeTitles()).at(-1), 'Сповіщення №64');
+  loseNoticeMarkReply = true;
+  await noticeAction('Сповіщення №64', 'Позначити прочитаним');
+  await visible('Не вдалося зберегти стан сповіщення.', '/notifications');
+  await noticeAction('Сповіщення №64', 'Позначити прочитаним');
+  await noticeCount(65);
+  assert.deepEqual(noticeMarks[0], noticeMarks[1]);
+  await click('Бронювання');
+  await waitFor(async () => (await noticeTitles()).length === 1, 'filter only booking notices');
+  await noticeAction('Синтетичне бронювання', 'Перейти до заявки', 'a');
+  await visible(created.reference, '/my-bookings');
+  assert.equal(await evaluate('new URLSearchParams(location.search).get("bookingId")'), created.id);
+  await navigate('/notifications');
+  await noticeCount(64);
+  await click('Позначити всі як прочитані');
+  await noticeCount(0);
+  assert.deepEqual(noticeMarks.at(-1)[1], {});
+  assert.equal(noticeRows.find(row => row.id === 'test-message-notice').is_read, false);
+  await click('Непрочитані (0)');
+  await visible('Непрочитаних сповіщень немає.', '/notifications');
+  const noticePageTime = await evaluate('performance.timeOrigin');
+  await cdp('Page.reload');
+  await waitFor(async () => {
+    try { return (await evaluate('performance.timeOrigin')) !== noticePageTime; } catch { return false; }
+  }, 'notification page reload');
+  await noticeCount(0);
+  assert.equal(await evaluate('location.pathname'), '/notifications');
+
+  await changeAccount('cook');
+  await noticeCount(4);
+  assert.deepEqual(expirationRefreshes, [cookId]);
+  assert.equal(await evaluate(`Boolean(document.querySelector('main a[href="/my-dishes/${chatDish.id}/edit"]'))`), true);
+  assert.equal(await evaluate(`Boolean(document.querySelector('main a[href="/dishes/${chatDish.id}"]'))`), true);
+  assert.equal(await evaluate(`Boolean(document.querySelector('main a[href="/orders?bookingId=test-review-booking"]'))`), true);
+  await click('Модерація');
+  await waitFor(async () => (await noticeTitles()).join() === 'Синтетичне рішення модерації', 'moderation notification filter');
+  await click('Повідомлення');
+  await visible('Синтетичний діалог', '/notifications');
+  await noticeAction('Синтетичний діалог', 'Відкрити діалог', 'a');
+  await visible('Окреме загальне питання', '/messages');
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 812, deviceScaleFactor: 1, mobile: true });
+  await evaluate(`document.querySelector('button[aria-label="Відкрити меню"]').click()`);
+  assert.equal(await evaluate(`[...document.querySelectorAll('header a[href="/notifications"]')].some(link => link.offsetWidth > 0)`), true);
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  const delayedNotice = Promise.withResolvers();
+  heldNoticeRead = { ...delayedNotice, requested: false, release: delayedNotice.resolve };
+  await navigate('/notifications');
+  await waitFor(() => heldNoticeRead.requested, 'previous account has a notification read in progress');
+  await changeAccount('moderator');
+  await visible('Сповіщення іншого акаунта', '/notifications');
+  heldNoticeRead.release();
+  assert.deepEqual(await noticeTitles(), ['Сповіщення іншого акаунта']);
+  assert.deepEqual(await evaluate('window.localModerationReads'), []);
+  assert.deepEqual(await localData(), original);
+  await signOut();
+  await visible('Вхід до облікового запису', '/login');
+  await navigate('/notifications');
+  await visible('Вхід до облікового запису', '/login');
+  console.log('PASS — notifications empty and error states, pagination with ties, exact unread totals, filters, single retry and bulk mark, deep links, role menus, F5, account change, logout and local storage isolation.');
 } finally {
   for (const hold of heldProfiles.values()) hold.release();
   heldProfileWrite?.release();
@@ -1763,6 +1915,7 @@ try {
   heldBookingWrite?.release();
   heldModerationRead?.release();
   heldChatHistory?.release();
+  heldNoticeRead?.release();
   socket?.close();
   browser?.kill();
   await app.close();

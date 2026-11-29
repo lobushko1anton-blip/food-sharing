@@ -27,7 +27,7 @@ function builder<T>(data: T, error: unknown = null, status = 200) {
   return {
     select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), order: vi.fn().mockReturnThis(),
     range: vi.fn().mockReturnThis(), setHeader: vi.fn().mockReturnThis(), limit: vi.fn().mockReturnThis(),
-    lt: vi.fn().mockReturnThis(), abortSignal: vi.fn().mockReturnThis(),
+    lt: vi.fn().mockReturnThis(), gt: vi.fn().mockReturnThis(), in: vi.fn().mockReturnThis(), abortSignal: vi.fn().mockReturnThis(),
     single: vi.fn().mockResolvedValue(result), maybeSingle: vi.fn().mockResolvedValue(result),
     overrideTypes: vi.fn().mockResolvedValue(result),
     then: (resolve: (value: typeof result) => unknown) => Promise.resolve(result).then(resolve),
@@ -197,6 +197,45 @@ describe('Supabase messages', () => {
 });
 
 describe('Supabase notifications', () => {
+  it('preserves cursor ties and applies notification filters before pagination', async () => {
+    asSeller();
+    const signal = new AbortController().signal;
+    const after = { ...notice, id: 'next-at-same-time' };
+    const older = { ...notice, id: 'older', created_at: '2026-11-28T11:59:59Z' };
+    const ties = builder([after]);
+    const remaining = builder([older]);
+    client.from.mockReturnValueOnce(ties).mockReturnValueOnce(remaining);
+    const rows = await notices.listNotifications({
+      filter: 'unread', before: { id: notice.id, createdAt: time }, limit: 2,
+    }, { accountId: notice.recipient_id, signal });
+    expect(rows.map(row => row.id)).toEqual([after.id, older.id]);
+    expect(ties.eq).toHaveBeenCalledWith('created_at', time);
+    expect(ties.gt).toHaveBeenCalledWith('id', notice.id);
+    expect(remaining.lt).toHaveBeenCalledWith('created_at', time);
+    expect(remaining.limit).toHaveBeenCalledWith(1);
+    for (const read of [ties, remaining]) {
+      expect(read.eq).toHaveBeenCalledWith('is_read', false);
+      expect(read.abortSignal).toHaveBeenCalledWith(signal);
+    }
+  });
+
+  it('finds optional categories across all pages and binds them to the account', async () => {
+    asSeller();
+    const decisions = builder([{ id: 'test-decision' }]);
+    const expiration = builder([]);
+    const reviews = builder([]);
+    client.from.mockReturnValueOnce(decisions).mockReturnValueOnce(expiration).mockReturnValueOnce(reviews);
+    const accountId = notice.recipient_id;
+    await expect(notices.availableExtraTypes({ accountId })).resolves.toEqual(new Set(['moderation']));
+    for (const read of [decisions, expiration, reviews]) {
+      expect(read.eq).toHaveBeenCalledWith('recipient_id', accountId);
+      expect(read.limit).toHaveBeenCalledWith(1);
+    }
+    expect(decisions.in).toHaveBeenCalledWith('kind', ['dish_approved', 'dish_rejected']);
+    await expect(notices.markRead(notice.id, { accountId: thread.buyer_id })).rejects.toMatchObject({ code: 'account_changed' });
+    expect(client.rpc).not.toHaveBeenCalled();
+  });
+
   it('keeps identifiers, timestamps and structured links for each event', async () => {
     asSeller();
     const { buyer_id, seller_id, dish_id } = bookingThread;

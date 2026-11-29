@@ -43,7 +43,8 @@ export interface NotificationRow {
   read_at: string | null;
   booking: BookingContext | null;
   conversation: ThreadContext | null;
-  dish: { id: string; owner_id: string } | null;
+  dish: { id: string; owner_id: string; public_code?: string; status?: string; expires_at?: string | null;
+    portions_available?: number; deleted_at?: string | null } | null;
 }
 
 function getPeerId(row: Parties, accountId: string): string | null {
@@ -120,6 +121,7 @@ function notificationLink(row: NotificationRow): string | null {
 }
 
 export function fromNotificationRow(row: NotificationRow) {
+  const dish = row.dish?.id === row.dish_id ? row.dish : null;
   return {
     id: row.id,
     userId: row.recipient_id,
@@ -132,6 +134,10 @@ export function fromNotificationRow(row: NotificationRow) {
     conversationId: row.conversation_id,
     messageId: row.message_id,
     dishTitle: row.dish_title,
+    dishCode: dish?.public_code,
+    publicDishHref: dish && dish.status === 'published' && dish.deleted_at === null
+      && (dish.portions_available ?? 0) > 0 && Date.parse(dish.expires_at ?? '') > Date.now()
+      ? `/dishes/${encodeURIComponent(dish.id)}` : undefined,
     bookingReference: row.booking_reference,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

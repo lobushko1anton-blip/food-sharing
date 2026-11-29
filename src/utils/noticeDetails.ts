@@ -17,7 +17,7 @@ const legacyTypes: Record<string, NoticeType> = {
 const noticeTypes = new Set<NoticeType>(['booking', ...Object.values(legacyTypes)]);
 const preciseTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
-type NoticeDetails = {
+export type NoticeDetails = {
   type?: NoticeType;
   href?: string;
   action: string;

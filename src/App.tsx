@@ -36,6 +36,7 @@ const SupabaseBookingHistoryPage = lazy(() => import('./pages/SupabaseBookingHis
 const SupabaseModerationPage = lazy(() => import('./pages/SupabaseModerationPages').then(module => ({ default: module.SupabaseModerationPage })));
 const SupabaseModerationDetailsPage = lazy(() => import('./pages/SupabaseModerationPages').then(module => ({ default: module.SupabaseModerationDetailsPage })));
 const SupabaseMessagesPage = lazy(() => import('./pages/SupabaseMessagesPage').then(module => ({ default: module.SupabaseMessagesPage })));
+const SupabaseNotificationsPage = lazy(() => import('./pages/SupabaseNotificationsPage').then(module => ({ default: module.SupabaseNotificationsPage })));
 
 function LocalRoutes() {
   return <Routes>
@@ -86,7 +87,7 @@ function SupabaseRoutes() {
       <Route element={<RoleRoute />}>
         <Route path="/profile" element={<SupabaseAccountPage />} />
         <Route path="/messages" element={<Suspense fallback={<p role="status" className="panel">Завантажуємо повідомлення…</p>}><SupabaseMessagesPage /></Suspense>} />
-        <Route path="/notifications" element={<PendingSection />} />
+        <Route path="/notifications" element={<Suspense fallback={<p role="status" className="panel">Завантажуємо сповіщення…</p>}><SupabaseNotificationsPage /></Suspense>} />
       </Route>
       <Route element={<RoleRoute allowedRole="buyer" />}>
         <Route element={<Suspense fallback={<p role="status" className="panel">Завантажуємо бронювання…</p>}><Outlet /></Suspense>}>

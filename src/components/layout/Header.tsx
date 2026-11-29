@@ -16,7 +16,7 @@ export function Header() {
   ...(user?.role === 'buyer' ? [{ label: 'Мої бронювання', to: '/my-bookings' }] : []),
   ...(user?.role === 'cook' ? [{ label: 'Мої оголошення', to: '/my-dishes' }, { label: 'Замовлення', to: '/orders' }] : []),
   ...(user?.role === 'moderator' ? [{ label: 'Модерація', to: '/moderation' }] : []),
-  ...(user ? [{ label: 'Повідомлення', to: '/messages' }] : []),
+  ...(user ? [{ label: 'Повідомлення', to: '/messages' }, { label: 'Сповіщення', to: '/notifications' }] : []),
   ...profile,
  ] : [
   ...publicItems,
