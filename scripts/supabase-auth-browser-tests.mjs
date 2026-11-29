@@ -42,6 +42,12 @@ let heldDishPhoto;
 const catalogOffsets = [];
 const photoPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jkS0AAAAASUVORK5CYII=', 'base64');
 const cookId = identities.get('cook').user.id;
+const cookRows = new Map();
+const cookObjects = new Set();
+const cookWrites = [];
+let failCookPhotoConfirmation = false;
+let loseCookCreateResponse = false;
+let sequenceCook = 0;
 let profileActivityFixture;
 let heldProfileActivity;
 let heldReviewPage;
@@ -212,7 +218,70 @@ async function simulateAuth(request, response, next) {
           assert.equal(url.searchParams.get('owner_id'), `eq.${user.id}`);
           return profileCount(request, response, profileActivityFixture?.dishes ?? 0);
         }
-        assert.fail('Public details must use the catalog view even with a signed-in user');
+        assert.equal(role, 'cook');
+        assert.equal(url.searchParams.get('owner_id'), `eq.${user.id}`);
+        const id = url.searchParams.get('id');
+        const rows = [...cookRows.values()].filter(row => row.owner_id === user.id && !row.deleted_at
+          && (!id || id === `eq.${row.id}`));
+        return json(response, rows.map(row => ({ ...row, dish_photos: row.dish_photos.filter(photo => !photo.removed_at) })));
+      }
+      case '/rest/v1/rpc/write_dish': {
+        assert.equal(role, 'cook');
+        const { action, dish_id: id, details } = await readJson(request);
+        cookWrites.push({ action, details });
+        if (action === 'create') {
+          const row = dishRow(`cook-fixture-${++sequenceCook}`, '', { status: 'draft', ...details });
+          cookRows.set(row.id, row);
+          if (loseCookCreateResponse) return json(response, { message: 'Simulated lost response' }, 502);
+          return json(response, row);
+        }
+        const row = cookRows.get(id);
+        assert.equal(row?.owner_id, user.id);
+        assert.equal(row.deleted_at, null);
+        if (action === 'save') Object.assign(row, details, { status: 'draft', moderation_reason: null });
+        else if (action === 'submit') {
+          assert.equal(row.status, 'draft');
+          assert.ok(row.location && row.latitude !== null && row.longitude !== null);
+          assert.ok(row.dish_photos.some(photo => photo.uploaded_at && !photo.removed_at));
+          row.status = 'pending';
+        } else if (action === 'delete') row.deleted_at = new Date().toISOString();
+        else assert.fail('Unsupported cook action');
+        return json(response, row);
+      }
+      case '/rest/v1/rpc/write_dish_photo': {
+        assert.equal(role, 'cook');
+        const { action, dish_id: id, photo_id: photoId, photo_position: position } = await readJson(request);
+        const row = cookRows.get(id);
+        assert.equal(row?.owner_id, user.id);
+        assert.equal(row.status, 'draft');
+        if (action === 'add') {
+          const id = `cook-photo-${++sequenceCook}`;
+          assert.ok(!row.dish_photos.some(photo => !photo.removed_at && photo.position === position));
+          const photo = { id, dish_id: row.id, storage_path: `${user.id}/${id}`, position,
+            uploaded_at: null, created_at: row.created_at, removed_at: null };
+          row.dish_photos.push(photo);
+          return json(response, photo);
+        }
+        const photo = row.dish_photos.find(photo => photo.id === photoId && !photo.removed_at);
+        assert.ok(photo);
+        if (action === 'remove') photo.removed_at = new Date().toISOString();
+        else {
+          assert.equal(action, 'confirm');
+          assert.ok(cookObjects.has(photo.storage_path));
+          if (failCookPhotoConfirmation) return json(response, { message: 'Simulated failure after upload' }, 502);
+          photo.uploaded_at = new Date().toISOString();
+        }
+        return json(response, photo);
+      }
+      case '/storage/v1/object/dish-photos': {
+        assert.equal(role, 'cook');
+        assert.equal(request.method, 'DELETE');
+        const { prefixes } = await readJson(request);
+        for (const path of prefixes) {
+          assert.ok(path.startsWith(`${user.id}/`));
+          cookObjects.delete(path);
+        }
+        return json(response, []);
       }
       case '/auth/v1/user': return json(response, user);
       case '/auth/v1/logout': return failLogout ? json(response, { msg: 'Fixture logout failure' }, 400) : json(response, null, 204);
@@ -253,7 +322,22 @@ async function simulateAuth(request, response, next) {
         // Reflect the local PostgreSQL float8 JSON output without changing the stored point.
         return json(response, [{ ...stored, latitude: encodeFloat(stored.latitude), longitude: encodeFloat(stored.longitude) }]);
       }
-      default: return json(response, { msg: 'Unexpected fixture request' }, 404);
+      default: {
+        const prefix = `/storage/v1/object/dish-photos/${user.id}/`;
+        if (role === 'cook' && url.pathname.startsWith(prefix)) {
+          const path = url.pathname.slice('/storage/v1/object/dish-photos/'.length);
+          if (request.method === 'POST') {
+            for await (const _chunk of request) { /* Synthetic file body is discarded. */ }
+            cookObjects.add(path);
+            return json(response, { Key: `dish-photos/${path}` });
+          }
+          if (request.method === 'GET' && cookObjects.has(path)) {
+            response.writeHead(200, { 'Content-Type': 'image/png' });
+            return response.end(photoPng);
+          }
+        }
+        return json(response, { msg: 'Unexpected fixture request' }, 404);
+      }
     }
   } catch {
     return json(response, { msg: 'Unexpected fixture input' }, 400);
@@ -660,6 +744,165 @@ try {
   assert.deepEqual(await localData(), original);
   assert.equal(await evaluate(`Object.keys(sessionStorage).some(key => key.startsWith('food_sharing_map_session_v1'))`), false);
   console.log('PASS — public pagination, catalog filters, denied GPS and manual map selection, pins and radius, direct details, draft isolation, private photo access and Blob cleanup, stale requests, and browser storage isolation.');
+
+  await navigate('/my-dishes/new');
+  await visible('Доступ обмежено', '/my-dishes/new');
+  assert.equal(await evaluate(`Boolean(document.querySelector('nav a[href="/my-dishes"]'))`), false);
+  await changeAccount('cook');
+  await visible('Додати страву', '/my-dishes/new');
+  assert.equal(await evaluate(`document.querySelector('nav a[href="/my-dishes"]').textContent`), 'Мої оголошення');
+  assert.equal(await evaluate(`Boolean(document.querySelector('nav a[href="/map"]'))`), true);
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 1, mobile: true });
+  await evaluate(`document.querySelector('[aria-label="Відкрити меню"]').click()`);
+  await waitFor(() => evaluate(`[...document.querySelectorAll('header a[href="/my-dishes"]')].some(link => link.offsetWidth > 0)`), 'cook link in mobile menu');
+  await evaluate(`document.querySelector('[aria-label="Закрити меню"]').click()`);
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  const foreign = dishRow('foreign-draft', 'Чужа приватна чернетка', { owner_id: 'another-cook', status: 'draft' });
+  cookRows.set(foreign.id, foreign);
+  await navigate('/my-dishes/foreign-draft/edit');
+  await visible('Оголошення не знайдено або недоступне', '/my-dishes/foreign-draft/edit');
+  await navigate('/my-dishes');
+  await visible('У вас поки немає оголошень', '/my-dishes');
+  await navigate('/my-dishes/new');
+  await visible('Додати страву', '/my-dishes/new');
+  await type({ title: 'Чернетка кухаря', portionsAvailable: '5' }, 0);
+  const selectDishFile = (name, mime, bytes, copies = 1) => evaluate(`(() => {
+    const input = document.querySelector('input[aria-label="Додати фотографії"]');
+    const transfer = new DataTransfer();
+    for (let index = 0; index < ${copies}; index++) {
+      transfer.items.add(new File([new Uint8Array(${bytes})], ${JSON.stringify(name)}, { type: ${JSON.stringify(mime)} }));
+    }
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await selectDishFile('wrong.gif', 'image/gif', 100);
+  await visible('розміром від 1 до 1 000 000 байтів', '/my-dishes/new');
+  assert.deepEqual(await evaluate(`(() => {
+    const field = document.getElementById('imageUrls');
+    return [field.getAttribute('aria-invalid'), field.getAttribute('aria-describedby'),
+      document.querySelector('label[for="imageUrls"]').getBoundingClientRect().height >= 126];
+  })()`), ['true', 'imageUrls-error', true]);
+  await selectDishFile('too-large.png', 'image/png', 1_000_001);
+  await visible('розміром від 1 до 1 000 000 байтів', '/my-dishes/new');
+  await selectDishFile('extra.png', 'image/png', 100, 6);
+  await visible('Можна додати не більше 5 фотографій', '/my-dishes/new');
+  await selectDishFile('dish.png', 'image/png', 100);
+  await visible('Завантажиться під час збереження', '/my-dishes/new');
+  await visible('1 / 5', '/my-dishes/new');
+  const photoColumns = () => evaluate(`(() => {
+    const tile = document.querySelector('main img[alt="dish.png"]').parentElement.parentElement;
+    return getComputedStyle(tile.parentElement).gridTemplateColumns.split(' ').length;
+  })()`);
+  assert.equal(await photoColumns(), 3);
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 1, mobile: true });
+  await waitFor(async () => (await photoColumns()) === 2, 'two photo columns on mobile');
+  assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  assert.equal(cookObjects.size, 0);
+  failCookPhotoConfirmation = true;
+  await click('Зберегти чернетку');
+  await visible('Чернетку збережено. Завантаження фото перервалося.', '/my-dishes/new');
+  await visible('Завантаження не підтверджено', '/my-dishes/new');
+  const stored = [...cookRows.values()].find(row => row.owner_id === cookId);
+  assert.equal(stored.title, 'Чернетка кухаря');
+  assert.equal(stored.portions_available, 5);
+  assert.equal(stored.dish_photos.length, 1);
+  assert.equal(cookObjects.size, 1);
+  const editPath = `/my-dishes/${stored.id}/edit`;
+  await navigate(editPath);
+  await visible('Завантаження не підтверджено', editPath);
+  failCookPhotoConfirmation = false;
+  await click('Підтвердити фото');
+  await visible('Головне фото', editPath);
+  await waitFor(() => evaluate(`Boolean(document.querySelector('img[alt="Головне фото страви"][src^="blob:"]')?.naturalWidth)`), 'cook draft photo preview');
+  const privatePhotoUrl = await evaluate(`(() => {
+    const revoke = URL.revokeObjectURL.bind(URL);
+    window.cookRevoked = [];
+    URL.revokeObjectURL = url => { window.cookRevoked.push(url); revoke(url); };
+    return document.querySelector('img[alt="Головне фото страви"]').src;
+  })()`);
+  await changeAccount('buyer');
+  await visible('Доступ обмежено', editPath);
+  await waitFor(() => evaluate(`window.cookRevoked.includes(${JSON.stringify(privatePhotoUrl)})`), 'cook photo revoked when changing account');
+  await changeAccount('cook');
+  await visible('Редагувати страву', editPath);
+  await selectDishFile('second.png', 'image/png', 100);
+  await visible('Завантажиться під час збереження', editPath);
+  await click('Зберегти чернетку');
+  await visible('Чернетка кухаря', '/my-dishes');
+  assert.equal(stored.dish_photos.filter(photo => photo.uploaded_at && !photo.removed_at).length, 2);
+  await navigate(editPath);
+  await waitFor(() => evaluate(`Boolean(document.querySelector('[aria-label="Видалити фото 2"]'))`), 'second photo');
+  await evaluate(`document.querySelector('[aria-label="Видалити фото 2"]').click()`);
+  await waitFor(() => evaluate(`!document.querySelector('[aria-label="Видалити фото 2"]')`), 'deleted photo is removed from form');
+  assert.equal(cookObjects.size, 1);
+
+  stored.portions_available = 2;
+  await type({ title: 'Оновлена страва', description: 'Домашня страва', ingredients: 'Буряк',
+    expiresAt: new Date(Date.now() + 48 * 3600 * 1000).toISOString().slice(0, 16), price: '35' }, 0);
+  await setSelect('#category', 'Перші страви');
+  await click('Надіслати на модерацію');
+  await visible('Виберіть адресу з підказок або позначте точку на мапі', editPath);
+  assert.equal(cookWrites.filter(write => write.action === 'submit').length, 0);
+  await cdp('Browser.setPermission', { origin, setting: 'denied', permission: { name: 'geolocation' } });
+  await evaluate(`(() => {
+    const fetchFixture = window.fetch;
+    window.fetch = (url, options) => {
+      if (!String(url).startsWith('https://photon.komoot.io/reverse')) return fetchFixture(url, options);
+      const query = new URL(url).searchParams;
+      return Promise.resolve(new Response(JSON.stringify({ features: [{ geometry: {
+        coordinates: [Number(query.get('lon')), Number(query.get('lat'))] },
+        properties: { street: 'вул. Тестова', housenumber: '7', city: 'Харків' } }] })));
+    };
+  })()`);
+  await click('Знайти мене');
+  await visible('Доступ до геолокації заборонено.', editPath);
+  await click('Вказати місце вручну');
+  const cookMapPoint = await evaluate(`(() => {
+    const map = document.querySelector('[aria-label="Мапа вибору адреси"]');
+    map.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const bounds = map.getBoundingClientRect();
+    return { x: bounds.left + bounds.width * 0.53, y: bounds.top + bounds.height * 0.47 };
+  })()`);
+  await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...cookMapPoint });
+  await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...cookMapPoint });
+  await waitFor(() => evaluate(`document.querySelector('#location').value.includes('Тестова')`), 'pickup address from the selected point');
+  await click('Підтвердити точку');
+  await visible('Місцезнаходження підтверджено', editPath);
+  await click('Надіслати на модерацію');
+  await visible('Оновлена страва', '/my-dishes');
+  assert.equal(cookWrites.find(write => write.action === 'save').details.portions_available, undefined);
+  assert.equal(stored.portions_available, 2);
+  assert.equal(stored.status, 'pending');
+
+  Object.assign(stored, { status: 'rejected', moderation_reason: 'Уточніть склад страви.' });
+  await navigate('/my-dishes');
+  await visible('Уточніть склад страви.', '/my-dishes');
+  await navigate(editPath);
+  await visible('Уточніть склад страви.', editPath);
+  await type({ portionsAvailable: '4' }, 0);
+  await click('Надіслати на модерацію');
+  await visible('На модерації', '/my-dishes');
+  assert.deepEqual(cookWrites.slice(-2).map(write => write.action), ['save', 'submit']);
+  assert.equal(stored.portions_available, 4);
+  await evaluate(`window.confirm = () => true`);
+  await click('Архівувати');
+  await visible('Оголошення архівовано.', '/my-dishes');
+  await visible('У вас поки немає оголошень', '/my-dishes');
+  assert.ok(stored.deleted_at);
+  await navigate(editPath);
+  await visible('Оголошення не знайдено або недоступне', editPath);
+
+  await navigate('/my-dishes/new');
+  await visible('Додати страву', '/my-dishes/new');
+  await type({ title: 'Чернетка з втраченою відповіддю' }, 0);
+  loseCookCreateResponse = true;
+  await click('Зберегти чернетку');
+  await visible('Результат створення чернетки невідомий', '/my-dishes/new');
+  assert.equal(await evaluate(`[...document.querySelectorAll('button')].some(button => button.textContent === 'Зберегти чернетку')`), false);
+  assert.equal(cookWrites.filter(write => write.action === 'create').length, 2);
+  assert.deepEqual(await localData(), original);
+  console.log('PASS — cook desktop/mobile navigation, role and ownership isolation, draft create/edit, portions, file limits, photo recovery/deletion/account cleanup, manual pickup, submission and resubmission, archive, and uncertain create.');
 
   const profileBuyerId = identities.get('buyer').user.id;
   const reviewRows = (first, size) => Array.from({ length: size }, (_, index) => ({

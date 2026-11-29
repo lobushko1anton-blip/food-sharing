@@ -3,6 +3,7 @@ import { Outlet } from 'react-router-dom';
 import { DishReadError } from '../components/dishes/DishReadStatus';
 import { SupabaseDishImage } from '../components/dishes/SupabaseDishImage';
 import { useNow } from '../hooks/useNow';
+import { useAuth } from '../context/AuthContext';
 import { useSupabaseDishRead } from '../hooks/useSupabaseDishRead';
 import {
   loadPublicCatalog, loadPublicDishSellers, publicCatalogLimit, publicDishPhotos, toPublicDish,
@@ -53,7 +54,8 @@ function useCatalogView() {
 
 export function SupabaseCatalogPage() {
   const { photos, sellers, retry, ...view } = useCatalogView();
-  return <CatalogView {...view} readOnly sellerRatings={sellers}
+  const { user } = useAuth();
+  return <CatalogView {...view} readOnly canCreate={user?.role === 'cook'} sellerRatings={sellers}
     renderPhoto={dish => <SupabaseDishImage photo={photos.get(dish.id)} alt={dish.title} className="h-full w-full" />} />;
 }
 

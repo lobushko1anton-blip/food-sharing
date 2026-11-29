@@ -16,7 +16,7 @@ type DishPage = { offset?: number; limit?: number };
 type SignedRequest = { client: SupabaseClient; authorization: string; userId: string };
 
 export class SupabaseDishServiceError extends Error {
-  constructor(message: string, readonly cause?: unknown) {
+  constructor(message: string, readonly cause?: unknown, readonly status?: number) {
     super(message);
     this.name = 'SupabaseDishServiceError';
   }
@@ -52,10 +52,13 @@ function pageRange({ offset = 0, limit = 50 }: DishPage): [number, number] {
   return [offset, last];
 }
 
-async function signedRequest(client: SupabaseClient): Promise<SignedRequest> {
+async function signedRequest(client: SupabaseClient, expectedUserId?: string): Promise<SignedRequest> {
   // Keep each mutation sequence on one session. PostgreSQL and Storage check its authority.
   const { data, error } = await client.auth.getSession();
   if (error || !data.session) throw new SupabaseDishServiceError('Увійдіть, щоб виконати цю дію.', error);
+  if (expectedUserId !== undefined && data.session.user.id !== expectedUserId) {
+    throw new SupabaseDishServiceError('Обліковий запис змінився. Відкрийте форму знову.');
+  }
   return { client, authorization: `Bearer ${data.session.access_token}`, userId: data.session.user.id };
 }
 
@@ -66,7 +69,8 @@ async function writeDish(
 ) {
   const result = await client.rpc('write_dish', { action, ...args })
     .setHeader('Authorization', authorization).single<DishRow>();
-  return fromDishRow(requireData(result, 'Не вдалося змінити оголошення.'));
+  if (result.error || !result.data) throw new SupabaseDishServiceError('Не вдалося змінити оголошення.', result.error, result.status);
+  return fromDishRow(result.data);
 }
 
 async function writePhoto(
@@ -121,41 +125,54 @@ export function createSupabaseDishService(getClient: () => SupabaseClient = getS
       return result.data ? fromDishWithPhotosRow(result.data) : null;
     },
 
-    async listMine(page: DishPage = {}) {
-      const { client, authorization, userId } = await signedRequest(getClient());
-      const result = await client.from('dishes').select(dishSelection).eq('owner_id', userId)
+    async listMine(page: DishPage = {}, expectedUserId?: string, signal?: AbortSignal) {
+      const { client, authorization, userId } = await signedRequest(getClient(), expectedUserId);
+      signal?.throwIfAborted();
+      const query = client.from('dishes').select(dishSelection).eq('owner_id', userId)
         .order('created_at', { ascending: false }).order('id').order('position', { referencedTable: 'dish_photos' })
-        .range(...pageRange(page)).setHeader('Authorization', authorization)
-        .overrideTypes<DishWithPhotosRow[], { merge: false }>();
+        .range(...pageRange(page)).setHeader('Authorization', authorization);
+      const result = await (signal ? query.abortSignal(signal) : query).overrideTypes<DishWithPhotosRow[], { merge: false }>();
       return requireData(result, 'Не вдалося отримати ваші оголошення.').map(fromDishWithPhotosRow);
     },
 
-    async createDraft(input: SupabaseDishInput = {}) {
-      return writeDish(await signedRequest(getClient()), 'create', { details: toDishDetails(input) });
+    async getMine(dishId: string, expectedUserId: string, signal?: AbortSignal) {
+      const { client, authorization, userId } = await signedRequest(getClient(), expectedUserId);
+      signal?.throwIfAborted();
+      const query = client.from('dishes').select(dishSelection).eq('id', dishId).eq('owner_id', userId)
+        .order('position', { referencedTable: 'dish_photos' }).setHeader('Authorization', authorization);
+      const result = await (signal ? query.abortSignal(signal) : query).maybeSingle<DishWithPhotosRow>();
+      if (result.error) throw new SupabaseDishServiceError('Не вдалося отримати оголошення.', result.error);
+      return result.data ? fromDishWithPhotosRow(result.data) : null;
     },
 
-    async saveDraft(dishId: string, input: SupabaseDishInput) {
-      return writeDish(await signedRequest(getClient()), 'save', { dish_id: dishId, details: toDishDetails(input) });
+    async createDraft(input: SupabaseDishInput = {}, expectedUserId?: string) {
+      return writeDish(await signedRequest(getClient(), expectedUserId), 'create', { details: toDishDetails(input) });
     },
 
-    async setStatus(dishId: string, action: DishStatusAction, rejectionReason?: string) {
-      return writeDish(await signedRequest(getClient()), action, { dish_id: dishId, rejection_reason: rejectionReason });
+    async saveDraft(dishId: string, input: SupabaseDishInput, expectedUserId?: string) {
+      return writeDish(await signedRequest(getClient(), expectedUserId), 'save', { dish_id: dishId, details: toDishDetails(input) });
     },
 
-    async archive(dishId: string) {
-      return writeDish(await signedRequest(getClient()), 'delete', { dish_id: dishId });
+    async setStatus(dishId: string, action: DishStatusAction, rejectionReason?: string, expectedUserId?: string) {
+      return writeDish(await signedRequest(getClient(), expectedUserId), action, { dish_id: dishId, rejection_reason: rejectionReason });
     },
 
-    async uploadPhoto(dishId: string, position: number, file: Blob) {
+    async archive(dishId: string, expectedUserId?: string) {
+      return writeDish(await signedRequest(getClient(), expectedUserId), 'delete', { dish_id: dishId });
+    },
+
+    async uploadPhoto(dishId: string, position: number, file: Blob, expectedUserId?: string, signal?: AbortSignal) {
       if (!Number.isInteger(position) || position < 0 || position >= 5) {
         throw new RangeError('Для оголошення доступно п’ять позицій фотографій.');
       }
-      if (!photoTypes.has(file.type) || file.size < 1 || file.size > 1_000_000) {
+      if (!isDishPhotoFile(file)) {
         throw new TypeError('Оберіть фото JPEG, PNG або WebP розміром до 1 МБ.');
       }
-      const request = await signedRequest(getClient());
+      const request = await signedRequest(getClient(), expectedUserId);
+      signal?.throwIfAborted();
       const reservation = await writePhoto(request, 'add', dishId, { photo_position: position });
       try {
+        signal?.throwIfAborted();
         const uploaded = await request.client.storage.from(bucket).setHeader('Authorization', request.authorization)
           .upload(reservation.storagePath, file, { contentType: file.type, upsert: false, cacheControl: '0' });
         requireData(uploaded, 'Не вдалося завантажити файл.');
@@ -163,14 +180,15 @@ export function createSupabaseDishService(getClient: () => SupabaseClient = getS
         throw new SupabaseDishPhotoError('upload', reservation, error);
       }
       try {
+        signal?.throwIfAborted();
         return await writePhoto(request, 'confirm', reservation.dishId, { photo_id: reservation.id });
       } catch (error) {
         throw new SupabaseDishPhotoError('confirm', reservation, error);
       }
     },
 
-    async confirmPhoto(dishId: string, photoId: string) {
-      return writePhoto(await signedRequest(getClient()), 'confirm', dishId, { photo_id: photoId });
+    async confirmPhoto(dishId: string, photoId: string, expectedUserId?: string) {
+      return writePhoto(await signedRequest(getClient(), expectedUserId), 'confirm', dishId, { photo_id: photoId });
     },
 
     downloadPhoto,
@@ -182,16 +200,20 @@ export function createSupabaseDishService(getClient: () => SupabaseClient = getS
       return { url, revoke: () => URL.revokeObjectURL(url) };
     },
 
-    async deletePhoto(dishId: string, photoId: string) {
-      const request = await signedRequest(getClient());
+    async deletePhoto(dishId: string, photoId: string, expectedUserId?: string) {
+      const request = await signedRequest(getClient(), expectedUserId);
       const detached = await writePhoto(request, 'remove', dishId, { photo_id: photoId });
       await deleteObject(request, detached);
     },
 
-    async deleteDetachedPhoto(photo: SupabaseDishPhoto) {
-      await deleteObject(await signedRequest(getClient()), photo);
+    async deleteDetachedPhoto(photo: SupabaseDishPhoto, expectedUserId?: string) {
+      await deleteObject(await signedRequest(getClient(), expectedUserId), photo);
     },
   };
 }
 
 export const supabaseDishService = createSupabaseDishService();
+
+export function isDishPhotoFile(file: Blob) {
+  return photoTypes.has(file.type) && file.size >= 1 && file.size <= 1_000_000;
+}

@@ -51,12 +51,27 @@ it('keeps a role or profile error out of the protected content', () => {
 
 it.each<[UserRole, string, string]>([
   ['buyer', '/my-bookings', '/moderation'],
-  ['cook', '/my-dishes/known-id/edit', '/dishes/known-id/book'],
+  ['cook', '/orders', '/dishes/known-id/book'],
   ['moderator', '/moderation/known-id', '/orders'],
 ])('applies the verified role %s to direct URLs', (role, allowed, denied) => {
   const auth = { ...actions, status: 'authenticated', user: { ...account, role } } as const;
   expect(render(allowed, auth)).toContain('Розділ ще не підключено');
   expect(render(denied, auth)).toContain('Доступ обмежено');
+});
+
+it.each(['buyer', 'cook', 'moderator'] as const)('links only connected server sections for %s', role => {
+  const auth = { ...actions, status: 'authenticated', user: { ...account, role } } as const;
+  const html = render('/', auth);
+  expect(html).toContain('Каталог страв');
+  expect(html).toContain('href="/map"');
+  expect(html).toContain('href="/profile"');
+  expect(html.includes('Мої оголошення')).toBe(role === 'cook');
+  expect(html).not.toMatch(/href="\/(orders|messages|moderation|notifications|my-bookings)"/);
+  if (role !== 'cook') {
+    for (const route of ['/my-dishes', '/my-dishes/new', '/my-dishes/known-id/edit']) {
+      expect(render(route, auth)).toContain('Доступ обмежено');
+    }
+  }
 });
 
 it('isolates all server routes from local subject data and map session state', () => {

@@ -1,8 +1,10 @@
-import { useState, type ChangeEvent, type Dispatch, type DragEvent, type SetStateAction } from 'react';
-import { ImagePlus, Star, Trash2 } from 'lucide-react';
-import { FieldError } from '../ui/FieldError';
+import { useState, type Dispatch, type SetStateAction } from 'react';
+import { Star, Trash2 } from 'lucide-react';
+import {
+  DishPhotoDropZone, DishPhotoError, DishPhotoGrid, DishPhotoHeading, DishPhotoTile,
+  maxDishPhotos as MAX_PHOTOS, photoMainAction, photoRemoveAction,
+} from './DishPhotoLayout';
 
-const MAX_PHOTOS = 5;
 const MAX_FILE_BYTES = 1_000_000;
 
 /** Зменшуємо фотографії перед LocalStorage: п'ять оригіналів по 1 МБ переповнюють квоту браузера. */
@@ -60,7 +62,6 @@ type Props = {
 
 export function DishPhotoSection({ photos, onPhotosChange, busy, onBusyChange, error, onErrorChange, inputClassName }: Props) {
   const [photoLink, setPhotoLink] = useState('');
-  const [isDragging, setIsDragging] = useState(false);
   const isFull = photos.length >= MAX_PHOTOS;
 
   const processFiles = async (files: File[]) => {
@@ -85,20 +86,6 @@ export function DishPhotoSection({ photos, onPhotosChange, busy, onBusyChange, e
     }
   };
 
-  const addFiles = (event: ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(event.target.files ?? []);
-    event.target.value = ''; // дозволяє повторно вибрати той самий файл
-    void processFiles(files);
-  };
-
-  const onPhotoDrop = (event: DragEvent<HTMLLabelElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-    setIsDragging(false);
-    if (isFull || busy) return;
-    void processFiles(Array.from(event.dataTransfer.files));
-  };
-
   const addLink = () => {
     if (isFull) {
       onErrorChange('Можна додати не більше 5 фотографій.');
@@ -119,32 +106,10 @@ export function DishPhotoSection({ photos, onPhotosChange, busy, onBusyChange, e
   const setCover = (index: number) => onPhotosChange(current => [current[index], ...current.filter((_, i) => i !== index)]);
 
   return <div className="space-y-3">
-    <div className="flex items-center justify-between gap-2">
-      <h3 className="text-lg font-semibold">Фотографії страви</h3>
-      <span className="page-subtitle text-xs">{photos.length} / {MAX_PHOTOS}</span>
-    </div>
-    <label htmlFor="imageUrls"
-      onDragEnter={event => {
-        event.preventDefault();
-        if (!busy) setIsDragging(true);
-      }}
-      onDragOver={event => {
-        event.preventDefault();
-        event.dataTransfer.dropEffect = isFull ? 'none' : 'copy';
-      }}
-      onDragLeave={event => {
-        event.preventDefault();
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setIsDragging(false);
-      }}
-      onDrop={onPhotoDrop}
-      className={`flex min-h-[126px] cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed p-4 text-center transition-colors ${isDragging ? 'border-brand-600 bg-brand-50 ring-2 ring-brand-500 dark:bg-brand-700/25' : 'hover:bg-white/50 dark:hover:bg-slate-700'} ${error ? 'border-2 border-[#d42323]' : 'border-brand-700/70'}`}>
-      <ImagePlus size={25} className="text-brand-700 dark:text-brand-400"/>
-      <span className="text-sm font-semibold">{busy ? 'Завантаження...' : isDragging ? 'Відпустіть фото, щоб додати' : 'Додайте фото готової страви'}</span>
-      <span className="page-subtitle text-xs">Натисніть або перетягніть файли сюди · JPG, PNG, WebP · до 5 фото по 1 МБ</span>
-      <input id="imageUrls" aria-invalid={Boolean(error)} aria-describedby={error ? 'imageUrls-error' : undefined}
-        type="file" multiple accept="image/jpeg,image/png,image/webp" disabled={isFull || busy} onChange={addFiles} className="sr-only"/>
-    </label>
-    <FieldError id="imageUrls" message={error} className="mt-1.5 !leading-4 text-[#d42323] dark:text-[#ff9292]"/>
+    <DishPhotoHeading count={photos.length}/>
+    <DishPhotoDropZone full={isFull} busy={busy} error={error} onFiles={files => void processFiles(files)}
+      onDropFiles={files => { if (!isFull) void processFiles(files); }}/>
+    <DishPhotoError error={error}/>
     <div className="flex flex-col gap-2 sm:flex-row">
       <input className={inputClassName} type="url" aria-label="Посилання на фотографію" value={photoLink}
         onChange={e => setPhotoLink(e.target.value)} placeholder="https://… (необов’язково)"/>
@@ -152,18 +117,13 @@ export function DishPhotoSection({ photos, onPhotosChange, busy, onBusyChange, e
         className="shrink-0 rounded-xl border border-brand-700 px-4 py-2 text-sm font-semibold text-brand-700 disabled:opacity-40 dark:text-brand-400">Додати за посиланням</button>
     </div>
     <p className="page-subtitle text-xs">Головне фото буде показано в каталозі. Файли автоматично стискаються для збереження у браузері; поле посилання не замінює вже додані фото.</p>
-    {photos.length > 0 && <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-      {photos.map((url, index) => <div key={`${index}-${url.slice(0,50)}`} className="overflow-hidden rounded-xl border border-brand-700/40 bg-white dark:bg-[#1d2b3b]">
-        <div className="relative aspect-[5/3] bg-blush">
-          <img src={url} alt={`Фотографія ${index + 1}`} className="h-full w-full object-cover"/>
-          <span className="absolute left-2 top-2 rounded bg-white/90 px-2 py-1 text-[11px] text-[#19273b]">{index === 0 ? 'Головне фото' : `Фото ${index+1}`}</span>
-        </div>
-        <div className="flex justify-between gap-2 px-2 py-2">
-          <button type="button" disabled={index === 0} onClick={() => setCover(index)}
-            className="flex items-center gap-1 text-xs text-brand-700 disabled:opacity-40 dark:text-brand-400"><Star size={12}/>Головне</button>
-          <button type="button" onClick={() => removePhoto(index)} className="flex items-center gap-1 text-xs text-[#d42323] dark:text-red-300"><Trash2 size={12}/>Прибрати</button>
-        </div>
-      </div>)}
-    </div>}
+    {photos.length > 0 && <DishPhotoGrid>
+      {photos.map((url, index) => <DishPhotoTile key={`${index}-${url.slice(0,50)}`}
+        caption={index === 0 ? 'Головне фото' : `Фото ${index + 1}`}
+        image={<img src={url} alt={`Фотографія ${index + 1}`} className="h-full w-full object-cover"/>}>
+        <button type="button" disabled={index === 0} onClick={() => setCover(index)} className={photoMainAction}><Star size={12}/>Головне</button>
+        <button type="button" onClick={() => removePhoto(index)} className={photoRemoveAction}><Trash2 size={12}/>Прибрати</button>
+      </DishPhotoTile>)}
+    </DishPhotoGrid>}
   </div>;
 }

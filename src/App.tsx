@@ -1,4 +1,4 @@
-import type { FC } from 'react';
+import { lazy, Suspense, type FC } from 'react';
 import { BrowserRouter, Routes, Route, Outlet } from 'react-router-dom';
 import { ThemeProvider } from './context/ThemeContext';
 import { AuthProvider, type DataMode } from './context/AuthContext';
@@ -28,6 +28,9 @@ import { authCallbackPath } from './utils/authNavigation';
 import { SupabaseMapSessionProvider } from './context/MapSessionContext';
 import { SupabaseCatalogLayout, SupabaseCatalogPage, SupabaseMapPage } from './pages/SupabaseCatalogPages';
 import { SupabaseDishDetailsPage } from './pages/SupabaseDishDetailsPage';
+
+const SupabaseMyDishesPage = lazy(() => import('./pages/SupabaseMyDishesPage').then(module => ({ default: module.SupabaseMyDishesPage })));
+const SupabaseCookDishFormPage = lazy(() => import('./pages/SupabaseCookDishFormPage').then(module => ({ default: module.SupabaseCookDishFormPage })));
 
 function LocalRoutes() {
   return <Routes>
@@ -86,9 +89,11 @@ function SupabaseRoutes() {
         <Route path="/review/:id" element={<PendingSection />} />
       </Route>
       <Route element={<RoleRoute allowedRole="cook" />}>
-        <Route path="/my-dishes" element={<PendingSection />} />
-        <Route path="/my-dishes/new" element={<PendingSection />} />
-        <Route path="/my-dishes/:id/edit" element={<PendingSection />} />
+        <Route element={<Suspense fallback={<p role="status" className="panel">Завантажуємо кабінет кухаря…</p>}><Outlet /></Suspense>}>
+          <Route path="/my-dishes" element={<SupabaseMyDishesPage />} />
+          <Route path="/my-dishes/new" element={<SupabaseCookDishFormPage />} />
+          <Route path="/my-dishes/:id/edit" element={<SupabaseCookDishFormPage />} />
+        </Route>
         <Route path="/orders" element={<PendingSection />} />
       </Route>
       <Route element={<RoleRoute allowedRole="moderator" />}>

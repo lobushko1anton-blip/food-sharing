@@ -10,8 +10,13 @@ export function Header() {
  const signingOut = useRef(false);
  const navigate = useNavigate();
  const profile = user ? [{ label: 'Профіль', to: '/profile' }] : [];
- const items = mode === 'supabase' ? profile : [
-  { label: 'Каталог страв', to: '/' }, { label: 'Мапа', to: '/map' },
+ const publicItems = [{ label: 'Каталог страв', to: '/' }, { label: 'Мапа', to: '/map' }];
+ const items = mode === 'supabase' ? [
+  ...publicItems,
+  ...(user?.role === 'cook' ? [{ label: 'Мої оголошення', to: '/my-dishes' }] : []),
+  ...profile,
+ ] : [
+  ...publicItems,
   ...(user?.role === 'buyer' ? [{ label: 'Мої бронювання', to: '/my-bookings' }] : []),
   ...(user?.role === 'cook' ? [{ label: 'Мої страви', to: '/my-dishes' }, { label: 'Замовлення', to: '/orders' }] : []),
   ...(user?.role === 'moderator' ? [{ label: 'Модерація', to: '/moderation' }] : []),

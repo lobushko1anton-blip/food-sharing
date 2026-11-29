@@ -103,6 +103,22 @@ describe('supabaseDishService', () => {
     expect(db.setHeader).toHaveBeenCalledWith('Authorization', 'Bearer jwt');
   });
 
+  it('queries owned details by both ID and owner, even when the dish is public', async () => {
+    const hidden = query(null);
+    client.from.mockReturnValue(hidden);
+    await expect(service.getMine('other-cooks-dish', dish.owner_id)).resolves.toBeNull();
+    expect(hidden.eq.mock.calls).toEqual([['id', 'other-cooks-dish'], ['owner_id', dish.owner_id]]);
+    expect(hidden.setHeader).toHaveBeenCalledWith('Authorization', 'Bearer jwt');
+  });
+
+  it('does not send an owner read or draft write after the account changes', async () => {
+    await expect(service.getMine(dish.id, 'previous-account')).rejects.toThrow('Обліковий запис змінився');
+    await expect(service.createDraft({ title: 'Old draft' }, 'previous-account')).rejects.toThrow('Обліковий запис змінився');
+    await expect(service.saveDraft(dish.id, { title: 'Old draft' }, 'previous-account')).rejects.toThrow('Обліковий запис змінився');
+    expect(client.rpc).not.toHaveBeenCalled();
+    expect(client.from).not.toHaveBeenCalled();
+  });
+
   it('blocks private operations without a session without sending a query', async () => {
     client.auth.getSession.mockResolvedValue({ data: { session: null }, error: null });
     await expect(service.listMine()).rejects.toThrow('Увійдіть');
