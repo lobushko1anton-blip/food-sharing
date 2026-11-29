@@ -77,16 +77,20 @@ export function createSupabaseReviewService(getClient?: () => SupabaseClient) {
       });
     },
 
-    async listMyReviews(direction: 'written' | 'received', page: ReviewModerationPage = {}) {
+    async listMyReviews(direction: 'written' | 'received', page: ReviewModerationPage = {},
+      options: { accountId?: string; signal?: AbortSignal } = {}) {
       if (direction !== 'written' && direction !== 'received') throw new SupabaseReviewModerationError('invalid_input');
       const range = pageRange(page);
       const participant = direction === 'written' ? 'buyer_id' : 'seller_id';
       return signedRequest(async ({ client, accountId, query }) => {
-        const rows = await query(() => client.from('reviews').select('*').eq(participant, accountId)
-          .order('created_at', { ascending: false, nullsFirst: false }).order('id').range(...range)
-          .overrideTypes<ReviewRow[], { merge: false }>());
+        options.signal?.throwIfAborted();
+        const rows = await query(() => {
+          const request = client.from('reviews').select('*').eq(participant, accountId)
+            .order('created_at', { ascending: false, nullsFirst: false }).order('id').range(...range);
+          return (options.signal ? request.abortSignal(options.signal) : request).overrideTypes<ReviewRow[], { merge: false }>();
+        });
         return requireResult(rows).map(fromReviewRow);
-      });
+      }, options);
     },
   };
 }

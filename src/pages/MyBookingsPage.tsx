@@ -1,10 +1,10 @@
-import type { FC } from 'react';
+import type { FC, ReactNode } from 'react';
 import { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { XCircle, CheckCircle2, Lock, ShoppingBag, MessageCircle, Eye, Star } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { bookingService } from '../services/bookingService';
-import { Booking } from '../types/booking';
+import type { Booking, BookingUpdateResult } from '../types/booking';
 import { reviewService } from '../services/reviewService';
 import { messageLink } from '../utils/messageLinks';
 import { useBookingFocus } from '../hooks/useBookingFocus';
@@ -13,20 +13,8 @@ import { BookingStatusFilters, filterBookings, type BookingFilter } from '../com
 
 export const MyBookingsPage: FC = () => {
   const { user } = useAuth();
-  const location = useLocation();
-  const selectedBookingId = new URLSearchParams(location.search).get('bookingId');
-  const bookingState = location.state as { justBookedTitle?: string; bookingMessageWarning?: string } | null;
-  const justBookedTitle = bookingState?.justBookedTitle;
-
-  const [filter, setFilter] = useState<BookingFilter>('all');
   const [bookings, setBookings] = useState<Booking[]>(() =>
     user && user.role === 'buyer' ? bookingService.getByUserId(user.id) : []
-  );
-  const bookingFocus = useBookingFocus(bookings.some(booking => booking.id === selectedBookingId) ? selectedBookingId : null);
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(() =>
-    bookingState?.bookingMessageWarning
-      ? {type:'error', text: bookingState.bookingMessageWarning}
-      : justBookedTitle ? { type: 'success', text: `Страву «${justBookedTitle}» успішно заброньовано!` } : null
   );
 
   if (!user) {
@@ -69,20 +57,39 @@ export const MyBookingsPage: FC = () => {
     );
   }
 
-  const handleCancel = (bookingId: string) => {
-    const result = bookingService.cancelBooking(user.id, bookingId);
-    if (result.ok) {
-      setBookings(bookingService.getByUserId(user.id));
-      setFeedback({
-        type: 'success',
-        text: 'Бронювання скасовано. Порції повернуто в доступний залишок.',
-      });
-    } else {
-      setFeedback({
-        type: 'error',
-        text: result.error || 'Не вдалося скасувати бронювання.',
-      });
-    }
+  return <MyBookingsView bookings={bookings} hasReview={id => Boolean(reviewService.getByBooking(id))}
+    cancel={id => {
+      const result = bookingService.cancelBooking(user.id, id);
+      if (result.ok) setBookings(bookingService.getByUserId(user.id));
+      return result;
+    }} />;
+};
+
+export function MyBookingsView({ bookings, hasReview, cancel, pendingId, renderCover, accountId }: {
+  bookings: Booking[]; hasReview: (id: string) => boolean | undefined;
+  cancel: (id: string) => BookingUpdateResult | Promise<BookingUpdateResult>;
+  pendingId?: string | null; renderCover?: (booking: Booking) => ReactNode; accountId?: string;
+}) {
+  const location = useLocation();
+  const selectedBookingId = new URLSearchParams(location.search).get('bookingId');
+  const bookingState = location.state as { justBookedTitle?: string; bookingMessageWarning?: string; accountId?: string } | null;
+  const justBookedTitle = bookingState?.accountId === accountId ? bookingState?.justBookedTitle : undefined;
+
+  const [filter, setFilter] = useState<BookingFilter>('all');
+  const bookingFocus = useBookingFocus(bookings.some(booking => booking.id === selectedBookingId) ? selectedBookingId : null);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(() =>
+    bookingState?.accountId === accountId && bookingState?.bookingMessageWarning
+      ? {type:'error', text: bookingState.bookingMessageWarning}
+      : justBookedTitle ? { type: 'success', text: `Страву «${justBookedTitle}» успішно заброньовано!` } : null
+  );
+
+  const handleCancel = async (id: string) => {
+    const operation = cancel(id);
+    const result = operation instanceof Promise ? await operation : operation;
+    if (result.ignore) return;
+    setFeedback(result.ok
+      ? { type: 'success', text: 'Бронювання скасовано. Порції повернуто в доступний залишок.' }
+      : { type: 'error', text: result.error || 'Не вдалося скасувати бронювання.' });
   };
 
   const filteredBookings = filterBookings(bookings, filter, selectedBookingId);
@@ -140,15 +147,15 @@ export const MyBookingsPage: FC = () => {
           <div className="flex items-center justify-between"><h2 className="text-lg font-semibold">Історія бронювань</h2><span className="page-subtitle text-xs">{filteredBookings.length} заявки</span></div>
           {filteredBookings.map((booking) => {
             const chatLink = messageLink({ bookingId: booking.id });
-            const hasReview = Boolean(reviewService.getByBooking(booking.id));
+            const reviewed = hasReview(booking.id);
             const selected = booking.id === selectedBookingId;
-            return <BookingCard key={booking.id} booking={booking} variant="buyer" selected={selected}
+            return <BookingCard key={booking.id} booking={booking} variant="buyer" selected={selected} cover={renderCover?.(booking)} server={Boolean(accountId)}
               highlighted={selected && bookingFocus.highlighted} cardRef={selected ? bookingFocus.target : undefined}
               actions={<>
                 <Link to={`/dishes/${booking.dishId}`} className={bookingPrimaryActionClass}><Eye size={16}/> Переглянути</Link>
                 <Link to={chatLink} className={bookingPrimaryActionClass}><MessageCircle size={16}/> Написати продавцю</Link>
-                {booking.status === 'active' ? <button type="button" onClick={() => handleCancel(booking.id)} className="flex min-h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#d42323]/55 bg-white px-2 py-2 text-sm font-semibold text-[#b91c1c] hover:bg-red-50 dark:bg-[#381f28] dark:text-red-200"><XCircle size={16}/> Скасувати</button>
-                  : booking.status === 'received' ? <Link to={hasReview ? `/dishes/${booking.dishId}` : `/review/${booking.id}`} className={bookingSecondaryActionClass}><Star size={16}/> {hasReview ? 'Переглянути відгук' : 'Залишити відгук'}</Link>
+                {booking.status === 'active' ? <button type="button" onClick={() => void handleCancel(booking.id)} disabled={Boolean(pendingId)} className="flex min-h-10 w-full items-center justify-center gap-2 rounded-xl border border-[#d42323]/55 bg-white px-2 py-2 text-sm font-semibold text-[#b91c1c] hover:bg-red-50 dark:bg-[#381f28] dark:text-red-200"><XCircle size={16}/> {pendingId === booking.id ? 'Скасовуємо…' : 'Скасувати'}</button>
+                  : booking.status === 'received' ? <Link to={reviewed ? `/dishes/${booking.dishId}` : `/review/${booking.id}`} className={bookingSecondaryActionClass}><Star size={16}/> {reviewed === undefined ? 'Відгук' : reviewed ? 'Переглянути відгук' : 'Залишити відгук'}</Link>
                   : <span aria-label="Заявку скасовано" className="flex min-h-10 w-full items-center justify-center rounded-xl border border-brand-700/25 px-2 py-2 text-sm opacity-60">Заявку скасовано</span>}
               </>}/>;
           })}
@@ -156,4 +163,4 @@ export const MyBookingsPage: FC = () => {
       )}
     </section>
   );
-};
+}

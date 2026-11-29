@@ -13,7 +13,8 @@ export function Header() {
  const publicItems = [{ label: 'Каталог страв', to: '/' }, { label: 'Мапа', to: '/map' }];
  const items = mode === 'supabase' ? [
   ...publicItems,
-  ...(user?.role === 'cook' ? [{ label: 'Мої оголошення', to: '/my-dishes' }] : []),
+  ...(user?.role === 'buyer' ? [{ label: 'Мої бронювання', to: '/my-bookings' }] : []),
+  ...(user?.role === 'cook' ? [{ label: 'Мої оголошення', to: '/my-dishes' }, { label: 'Замовлення', to: '/orders' }] : []),
   ...profile,
  ] : [
   ...publicItems,

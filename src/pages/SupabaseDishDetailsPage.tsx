@@ -5,7 +5,7 @@ import { SupabaseDishImage } from '../components/dishes/SupabaseDishImage';
 import { useSupabaseDishRead } from '../hooks/useSupabaseDishRead';
 import type { SupabaseDishWithPhotos } from '../services/supabaseDishService';
 import { loadPublicDishSellers, publicDishPhotos, toPublicDish } from '../services/supabasePublicCatalog';
-import { DishDetailsView, DishUnavailable } from './DishDetailsPage';
+import { DishBookingLink, DishDetailsView, DishUnavailable } from './DishDetailsPage';
 
 export function SupabaseDishDetailsPage() {
   const { id } = useParams<{ id: string }>();
@@ -32,9 +32,7 @@ function PublicDishDetails({ id }: { id: string }) {
 
   const { row, seller } = state.data;
   return <DishDetailsView dish={toPublicDish(row, seller)} sellerRating={seller} gallery={<PublicDishGallery row={row} />}
-    actions={<button type="button" disabled className="w-full rounded-xl bg-slate-200 px-4 py-3 font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-      Бронювання ще не підключено
-    </button>}
+    actions={<div className="pt-2"><DishBookingLink id={row.id} /></div>}
   />;
 }
 

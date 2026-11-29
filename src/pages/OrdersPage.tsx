@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { CheckCircle2, Eye, MessageCircle, ShoppingBag, XCircle } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { BookingCard, bookingPrimaryActionClass, bookingSecondaryActionClass } from '../components/bookings/BookingCard';
@@ -7,24 +7,37 @@ import { useAuth } from '../context/AuthContext';
 import { useBookingFocus } from '../hooks/useBookingFocus';
 import { bookingService } from '../services/bookingService';
 import { bookingDetailsLink, messageLink } from '../utils/messageLinks';
+import type { Booking, BookingUpdateResult } from '../types/booking';
 
 export function OrdersPage() {
   const { user } = useAuth();
+  const [bookings, setBookings] = useState(() => user?.role === 'cook' ? bookingService.getAllBySellerId(user.id) : []);
+  if (!user || user.role !== 'cook') return <div className="panel">Розділ доступний кухарю після входу.</div>;
+
+  return <OrdersView bookings={bookings} receive={id => {
+    const result = bookingService.confirmReceived(user, id);
+    setBookings(bookingService.getAllBySellerId(user.id));
+    return result;
+  }} />;
+}
+
+export function OrdersView({ bookings, receive, pendingId, renderCover }: {
+  bookings: Booking[]; pendingId?: string | null; renderCover?: (booking: Booking) => ReactNode;
+  receive: (id: string) => BookingUpdateResult | Promise<BookingUpdateResult>;
+}) {
   const [params] = useSearchParams();
   const [filter, setFilter] = useState<BookingFilter>('all');
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
-  const [bookings, setBookings] = useState(() => user?.role === 'cook' ? bookingService.getAllBySellerId(user.id) : []);
   const selectedBookingId = params.get('bookingId');
   const bookingFocus = useBookingFocus(bookings.some(booking => booking.id === selectedBookingId) ? selectedBookingId : null);
-  if (!user || user.role !== 'cook') return <div className="panel">Розділ доступний кухарю після входу.</div>;
-
   const visibleBookings = filterBookings(bookings, filter, selectedBookingId);
-  const confirm = (id: string) => {
-    const result = bookingService.confirmReceived(user, id);
+  const confirm = async (id: string) => {
+    const operation = receive(id);
+    const result = operation instanceof Promise ? await operation : operation;
+    if (result.ignore) return;
     setFeedback({ ok: result.ok, text: result.ok
       ? 'Видачу страви підтверджено. Покупець тепер може залишити відгук.'
       : result.error || 'Не вдалося підтвердити видачу.' });
-    setBookings(bookingService.getAllBySellerId(user.id));
   };
 
   return <section className="space-y-6">
@@ -53,7 +66,7 @@ export function OrdersPage() {
       <h2 className="text-lg font-semibold">{selectedBookingId === null ? 'Історія замовлень' : 'Деталі заявки'}</h2>
       {visibleBookings.map(booking => {
         const selected = booking.id === selectedBookingId;
-        return <BookingCard key={booking.id} booking={booking} variant="seller" selected={selected}
+        return <BookingCard key={booking.id} booking={booking} variant="seller" selected={selected} cover={renderCover?.(booking)}
           highlighted={selected && bookingFocus.highlighted} cardRef={selected ? bookingFocus.target : undefined}
           actions={<>
             <Link to={selected ? `/dishes/${booking.dishId}` : bookingDetailsLink(booking.id, true)} className={bookingPrimaryActionClass}>
@@ -62,8 +75,8 @@ export function OrdersPage() {
             <Link to={messageLink({ bookingId: booking.id })} className={bookingPrimaryActionClass}>
               <MessageCircle size={16} className="shrink-0" aria-hidden="true"/> Написати покупцеві
             </Link>
-            {booking.status === 'active' && <button type="button" className={bookingSecondaryActionClass} onClick={() => confirm(booking.id)}>
-              <CheckCircle2 size={16} className="shrink-0" aria-hidden="true"/> Підтвердити видачу
+            {booking.status === 'active' && <button type="button" className={bookingSecondaryActionClass} disabled={Boolean(pendingId)} onClick={() => void confirm(booking.id)}>
+              <CheckCircle2 size={16} className="shrink-0" aria-hidden="true"/> {pendingId === booking.id ? 'Підтверджуємо…' : 'Підтвердити видачу'}
             </button>}
           </>}/>;
       })}

@@ -55,7 +55,7 @@ function useCatalogView() {
 export function SupabaseCatalogPage() {
   const { photos, sellers, retry, ...view } = useCatalogView();
   const { user } = useAuth();
-  return <CatalogView {...view} readOnly canCreate={user?.role === 'cook'} sellerRatings={sellers}
+  return <CatalogView {...view} readOnly canBook canCreate={user?.role === 'cook'} sellerRatings={sellers}
     renderPhoto={dish => <SupabaseDishImage photo={photos.get(dish.id)} alt={dish.title} className="h-full w-full" />} />;
 }
 

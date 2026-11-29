@@ -31,6 +31,8 @@ import { SupabaseDishDetailsPage } from './pages/SupabaseDishDetailsPage';
 
 const SupabaseMyDishesPage = lazy(() => import('./pages/SupabaseMyDishesPage').then(module => ({ default: module.SupabaseMyDishesPage })));
 const SupabaseCookDishFormPage = lazy(() => import('./pages/SupabaseCookDishFormPage').then(module => ({ default: module.SupabaseCookDishFormPage })));
+const SupabaseBookingPage = lazy(() => import('./pages/SupabaseBookingPage').then(module => ({ default: module.SupabaseBookingPage })));
+const SupabaseBookingHistoryPage = lazy(() => import('./pages/SupabaseBookingHistoryPage').then(module => ({ default: module.SupabaseBookingHistoryPage })));
 
 function LocalRoutes() {
   return <Routes>
@@ -84,8 +86,10 @@ function SupabaseRoutes() {
         <Route path="/notifications" element={<PendingSection />} />
       </Route>
       <Route element={<RoleRoute allowedRole="buyer" />}>
-        <Route path="/dishes/:id/book" element={<PendingSection />} />
-        <Route path="/my-bookings" element={<PendingSection />} />
+        <Route element={<Suspense fallback={<p role="status" className="panel">Завантажуємо бронювання…</p>}><Outlet /></Suspense>}>
+          <Route path="/dishes/:id/book" element={<SupabaseBookingPage />} />
+          <Route path="/my-bookings" element={<SupabaseBookingHistoryPage role="buyer" />} />
+        </Route>
         <Route path="/review/:id" element={<PendingSection />} />
       </Route>
       <Route element={<RoleRoute allowedRole="cook" />}>
@@ -94,7 +98,7 @@ function SupabaseRoutes() {
           <Route path="/my-dishes/new" element={<SupabaseCookDishFormPage />} />
           <Route path="/my-dishes/:id/edit" element={<SupabaseCookDishFormPage />} />
         </Route>
-        <Route path="/orders" element={<PendingSection />} />
+        <Route path="/orders" element={<Suspense fallback={<p role="status" className="panel">Завантажуємо замовлення…</p>}><SupabaseBookingHistoryPage role="cook" /></Suspense>} />
       </Route>
       <Route element={<RoleRoute allowedRole="moderator" />}>
         <Route path="/moderation" element={<PendingSection />} />

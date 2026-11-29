@@ -55,7 +55,8 @@ it.each<[UserRole, string, string]>([
   ['moderator', '/moderation/known-id', '/orders'],
 ])('applies the verified role %s to direct URLs', (role, allowed, denied) => {
   const auth = { ...actions, status: 'authenticated', user: { ...account, role } } as const;
-  expect(render(allowed, auth)).toContain('Розділ ще не підключено');
+  expect(render(allowed, auth)).toContain(role === 'buyer' ? 'Завантажуємо бронювання…'
+    : role === 'cook' ? 'Завантажуємо замовлення…' : 'Розділ ще не підключено');
   expect(render(denied, auth)).toContain('Доступ обмежено');
 });
 
@@ -66,7 +67,9 @@ it.each(['buyer', 'cook', 'moderator'] as const)('links only connected server se
   expect(html).toContain('href="/map"');
   expect(html).toContain('href="/profile"');
   expect(html.includes('Мої оголошення')).toBe(role === 'cook');
-  expect(html).not.toMatch(/href="\/(orders|messages|moderation|notifications|my-bookings)"/);
+  expect(html.includes('href="/my-bookings"')).toBe(role === 'buyer');
+  expect(html.includes('href="/orders"')).toBe(role === 'cook');
+  expect(html).not.toMatch(/href="\/(messages|moderation|notifications)"/);
   if (role !== 'cook') {
     for (const route of ['/my-dishes', '/my-dishes/new', '/my-dishes/known-id/edit']) {
       expect(render(route, auth)).toContain('Доступ обмежено');

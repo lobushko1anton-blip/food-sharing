@@ -52,7 +52,8 @@ const checkViolations: ReadonlyMap<string, SupabaseBookingError['code']> = new M
 type ServiceFailure = { code?: string; message?: string; status?: number; statusCode?: string; originalError?: unknown };
 type Response<T> = { data: T | null; error: unknown; status?: number };
 type SignedRequest = { client: SupabaseClient; authorization: string; accountId: string };
-type BookingPage = { offset?: number; limit?: number };
+type AccountRequest = { accountId?: string; signal?: AbortSignal };
+type BookingPage = AccountRequest & { offset?: number; limit?: number };
 
 function asServiceFailure(cause: unknown): ServiceFailure {
   return typeof cause === 'object' && cause !== null ? cause as ServiceFailure : {};
@@ -117,20 +118,23 @@ function pageRange({ offset = 0, limit = 50 }: BookingPage): [number, number] {
 }
 
 async function writeBooking({ client, authorization }: SignedRequest,
-  action: 'create_booking' | 'cancel_booking' | 'mark_booking_received', args: Record<string, string | number | null>) {
-  const row = await query(() => client.rpc(action, args).setHeader('Authorization', authorization).single<BookingRow>(), true);
+  action: 'create_booking' | 'cancel_booking' | 'mark_booking_received', args: Record<string, string | number | null>,
+  signal?: AbortSignal) {
+  const request = client.rpc(action, args).setHeader('Authorization', authorization);
+  const row = await query(() => (signal ? request.abortSignal(signal) : request).single<BookingRow>(), true);
   if (!row) throw new SupabaseBookingError('unexpected_error', undefined, true);
   return fromBookingRow(row);
 }
 
-function readBooking({ client, authorization }: SignedRequest, bookingId: string) {
+function readBooking({ client, authorization }: SignedRequest, bookingId: string, signal?: AbortSignal) {
   requireBookingId(bookingId);
-  return query(() => client.from('bookings').select('*').eq('id', bookingId)
-    .setHeader('Authorization', authorization).maybeSingle<BookingRow>());
+  const request = client.from('bookings').select('*').eq('id', bookingId).setHeader('Authorization', authorization);
+  return query(() => (signal ? request.abortSignal(signal) : request).maybeSingle<BookingRow>());
 }
 
 export function createSupabaseBookingService(getClient: () => SupabaseClient = getSupabaseClient) {
-  async function signedRequest(): Promise<SignedRequest> {
+  async function signedRequest({ accountId, signal }: AccountRequest = {}): Promise<SignedRequest> {
+    signal?.throwIfAborted();
     let client: SupabaseClient;
     try {
       client = getClient();
@@ -138,75 +142,83 @@ export function createSupabaseBookingService(getClient: () => SupabaseClient = g
       throw new SupabaseBookingError('configuration_error', cause);
     }
     const data = await query<{ session: Session | null }>(() => client.auth.getSession());
+    signal?.throwIfAborted();
     if (!data?.session) throw new SupabaseBookingError('unauthenticated');
+    if (accountId && accountId !== data.session.user.id) throw new SupabaseBookingError('account_changed');
     return { client, authorization: `Bearer ${data.session.access_token}`, accountId: data.session.user.id };
   }
 
   async function listBookings(party: 'buyer_id' | 'seller_id', page: BookingPage) {
     const range = pageRange(page);
-    const { client, authorization, accountId } = await signedRequest();
-    const rows = await query(() => client.from('bookings').select('*').eq(party, accountId)
+    const { client, authorization, accountId } = await signedRequest(page);
+    const request = client.from('bookings').select('*').eq(party, accountId)
       .order('created_at', { ascending: false, nullsFirst: false }).order('id')
-      .range(...range).setHeader('Authorization', authorization).overrideTypes<BookingRow[], { merge: false }>());
+      .range(...range).setHeader('Authorization', authorization);
+    const rows = await query(() => (page.signal ? request.abortSignal(page.signal) : request)
+      .overrideTypes<BookingRow[], { merge: false }>());
     if (!rows) throw new SupabaseBookingError('unexpected_error');
     return rows.map(fromBookingRow);
   }
 
   return {
-    async prepareBooking(input: SupabaseBookingInput): Promise<SupabaseBookingRequest> {
+    async prepareBooking(input: SupabaseBookingInput, options?: AccountRequest): Promise<SupabaseBookingRequest> {
       validateInput(input);
       const details = {
         dishId: input.dishId, portions: input.portions, pickupAt: input.pickupAt || null,
         comment: input.comment?.trim() || null,
       };
-      const { accountId } = await signedRequest();
+      const { accountId } = await signedRequest(options);
       return Object.freeze({ ...details, accountId, requestId: crypto.randomUUID() });
     },
 
-    async createBooking(request: SupabaseBookingRequest) {
+    async createBooking(request: SupabaseBookingRequest, options?: AccountRequest) {
       validateInput(request);
       if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(request.requestId)) {
         throw new SupabaseBookingError('invalid_input');
       }
-      const signed = await signedRequest();
+      const signed = await signedRequest(options);
       // Idempotency is scoped to the authenticated buyer. Never send a retry under another account.
       if (request.accountId !== signed.accountId) throw new SupabaseBookingError('account_changed');
       return writeBooking(signed, 'create_booking', {
         p_dish_id: request.dishId, p_portions: request.portions, p_request_id: request.requestId,
         p_pickup_at: request.pickupAt || null, p_comment: request.comment ?? null,
-      });
+      }, options?.signal);
     },
 
     listBuyerBookings: (page: BookingPage = {}) => listBookings('buyer_id', page),
     listSellerBookings: (page: BookingPage = {}) => listBookings('seller_id', page),
 
-    async getById(bookingId: string) {
-      const row = await readBooking(await signedRequest(), bookingId);
+    async getById(bookingId: string, options: AccountRequest = {}) {
+      const row = await readBooking(await signedRequest(options), bookingId, options.signal);
       return row ? fromBookingRow(row) : null;
     },
 
-    async cancelBooking(bookingId: string) {
+    async cancelBooking(bookingId: string, options?: AccountRequest) {
       requireBookingId(bookingId);
-      return writeBooking(await signedRequest(), 'cancel_booking', { p_booking_id: bookingId });
+      return writeBooking(await signedRequest(options), 'cancel_booking', { p_booking_id: bookingId }, options?.signal);
     },
 
-    async confirmReceived(bookingId: string) {
+    async confirmReceived(bookingId: string, options?: AccountRequest) {
       requireBookingId(bookingId);
-      return writeBooking(await signedRequest(), 'mark_booking_received', { p_booking_id: bookingId });
+      return writeBooking(await signedRequest(options), 'mark_booking_received', { p_booking_id: bookingId }, options?.signal);
     },
 
-    async downloadCoverPhoto(bookingId: string) {
-      const signed = await signedRequest();
-      const booking = await readBooking(signed, bookingId);
+    async downloadCoverPhoto(bookingId: string, options: AccountRequest = {}) {
+      const { signal } = options;
+      const signed = await signedRequest(options);
+      const booking = await readBooking(signed, bookingId, signal);
       if (!booking?.cover_photo_id) return null;
+      signal?.throwIfAborted();
       const { client, authorization } = signed;
-      const meta = await query(() => client.from('dish_photos').select('storage_path')
+      const request = client.from('dish_photos').select('storage_path')
         .eq('dish_id', booking.dish_id).eq('id', booking.cover_photo_id)
-        .setHeader('Authorization', authorization).maybeSingle<{ storage_path: string }>());
+        .setHeader('Authorization', authorization);
+      const meta = await query(() => (signal ? request.abortSignal(signal) : request).maybeSingle<{ storage_path: string }>());
       if (!meta) return null;
+      signal?.throwIfAborted();
       return query(async () => {
         const result = await client.storage.from('dish-photos').setHeader('Authorization', authorization)
-          .download(meta.storage_path, {}, { cache: 'no-store' });
+          .download(meta.storage_path, {}, signal ? { cache: 'no-store', signal } : { cache: 'no-store' });
         // Visibility can change between reading the metadata and requesting the blob.
         const error = asServiceFailure(result.error);
         return result.error && ([error.status, Number(error.statusCode)].some(status => status === 403 || status === 404)

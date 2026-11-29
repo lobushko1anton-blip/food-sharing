@@ -35,3 +35,5 @@ export interface BookingActionResult {
   field?: 'portions' | 'comment';
   commentError?: string;
 }
+
+export type BookingUpdateResult = { ok: boolean; error?: string; ignore?: boolean };

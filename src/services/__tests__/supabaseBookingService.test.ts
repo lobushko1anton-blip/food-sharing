@@ -18,7 +18,7 @@ function builder<T>(data: T, error: unknown = null, status = 200) {
   const result = { data, error, status };
   return {
     select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), order: vi.fn().mockReturnThis(),
-    range: vi.fn().mockReturnThis(), setHeader: vi.fn().mockReturnThis(),
+    range: vi.fn().mockReturnThis(), setHeader: vi.fn().mockReturnThis(), abortSignal: vi.fn().mockReturnThis(),
     single: vi.fn().mockResolvedValue(result), maybeSingle: vi.fn().mockResolvedValue(result),
     overrideTypes: vi.fn().mockResolvedValue(result),
   };
@@ -95,6 +95,30 @@ describe('supabaseBookingService', () => {
     await expect(service.cancelBooking(booking.id)).rejects.toMatchObject({ code: 'unauthenticated' });
     expect(client.from).not.toHaveBeenCalled();
     expect(client.rpc).not.toHaveBeenCalled();
+  });
+
+  it('rejects an old page account before sending any list, mutation or photo request', async () => {
+    const options = { accountId: 'previous-account' };
+    await expect(service.listBuyerBookings(options)).rejects.toMatchObject({ code: 'account_changed' });
+    await expect(service.prepareBooking(input, options)).rejects.toMatchObject({ code: 'account_changed' });
+    await expect(service.cancelBooking(booking.id, options)).rejects.toMatchObject({ code: 'account_changed' });
+    await expect(service.confirmReceived(booking.id, options)).rejects.toMatchObject({ code: 'account_changed' });
+    await expect(service.downloadCoverPhoto(booking.id, options)).rejects.toMatchObject({ code: 'account_changed' });
+    expect(client.from).not.toHaveBeenCalled();
+    expect(client.rpc).not.toHaveBeenCalled();
+  });
+
+  it('attaches an abort signal to booking data and rejects an aborted request before querying a changed session', async () => {
+    const controller = new AbortController();
+    const options = { accountId: 'buyer', signal: controller.signal };
+    const read = builder([booking]);
+    client.from.mockReturnValue(read);
+    await service.listBuyerBookings(options);
+    expect(read.abortSignal).toHaveBeenCalledWith(controller.signal);
+    client.from.mockClear();
+    controller.abort();
+    await expect(service.getById(booking.id, options)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(client.from).not.toHaveBeenCalled();
   });
 
   it('reports client configuration errors without attempting a request', async () => {

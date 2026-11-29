@@ -12,14 +12,14 @@ const chrome = process.env.FOOD_SHARING_CHROME ?? (process.platform === 'win32'
   ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : 'google-chrome');
 const password = 'synthetic-passphrase';
 const timestamp = Math.floor(Date.now() / 1000);
-const identities = new Map(['buyer', 'cook', 'moderator'].map((role, index) => {
+const identities = new Map(['buyer', 'cook', 'moderator', 'buyer-alt', 'cook-alt'].map((role, index) => {
   const id = `00000000-0000-4000-8000-00000000000${index + 1}`;
   const user = { id, email: `${role}@example.test`, role: 'authenticated', aud: 'authenticated', user_metadata: { role: 'moderator' } };
   const payload = { sub: id, iat: timestamp, exp: timestamp + 3600, role: 'authenticated' };
   const jwtPart = data => Buffer.from(JSON.stringify(data)).toString('base64url');
   const session = { user, access_token: `${jwtPart({ alg: 'HS256' })}.${jwtPart(payload)}.fixture`,
     refresh_token: `synthetic-refresh-${role}`, expires_in: 3600, expires_at: payload.exp, token_type: 'bearer' };
-  return [role, { role, user, session }];
+  return [role, { role: role.replace(/-alt$/, ''), user, session }];
 }));
 
 let failLogout = false;
@@ -53,6 +53,22 @@ let heldProfileActivity;
 let heldReviewPage;
 let failReviewOffset;
 const profileReviewReads = [];
+const bookingRows = new Map();
+const bookingWrites = [];
+const bookingOffsets = [];
+let loseBookingReply = false;
+let heldBookingRead;
+let heldBookingWrite;
+
+function makeBookingRow(id, dish, buyer, properties = {}) {
+  const now = new Date().toISOString();
+  return { id, reference: `FS-${id}`, request_id: null, dish_id: dish.id, buyer_id: buyer.user.id, seller_id: dish.owner_id,
+    dish_title: dish.title, buyer_name: buyer.user.email.split('@')[0], seller_name: 'Публічний Кухар',
+    cover_photo_id: dish.dish_photos[0]?.id ?? null, pickup_address: dish.pickup_address, location: dish.location,
+    portions: 1, unit_price: dish.price, total_price: dish.price, is_free: dish.is_free, status: 'active',
+    pickup_at: null, dish_expires_at: dish.expires_at, seller_comment: null, created_at: now, updated_at: now,
+    received_at: null, handed_off_at: null, cancelled_at: null, ...properties };
+}
 
 function profileCount(request, response, count) {
   assert.match(request.headers.prefer ?? '', /count=exact/);
@@ -69,6 +85,8 @@ function dishRow(id, title, properties = {}) {
     status: 'published', deleted_at: null, moderation_reason: null, dish_photos: [], ...properties,
   };
 }
+const isCatalogDish = row => row.status === 'published' && !row.deleted_at
+  && row.portions_available > 0 && Date.parse(row.expires_at) > Date.now();
 const app = await createServer({
   configFile: false,
   envFile: false,
@@ -102,7 +120,7 @@ async function simulateAuth(request, response, next) {
     if (url.pathname === '/rest/v1/catalog_dishes') {
       assert.equal(request.method, 'GET');
       const id = url.searchParams.get('id');
-      const rows = catalogRows.filter(row => row.status === 'published' && !row.deleted_at);
+      const rows = catalogRows.filter(isCatalogDish);
       if (id) return json(response, rows.filter(row => id === `eq.${row.id}`));
       const offset = Number(url.searchParams.get('offset') ?? '0');
       const limit = Number(url.searchParams.get('limit') ?? '100');
@@ -158,6 +176,24 @@ async function simulateAuth(request, response, next) {
       case '/rest/v1/bookings': {
         const party = role === 'cook' ? 'seller_id' : 'buyer_id';
         assert.notEqual(role, 'moderator');
+        if (request.method === 'GET') {
+          const id = url.searchParams.get('id');
+          const rows = [...bookingRows.values()].filter(row => row[party] === user.id);
+          if (id) return json(response, rows.filter(row => `eq.${row.id}` === id));
+          assert.equal(url.searchParams.get(party), `eq.${user.id}`);
+          assert.equal(url.searchParams.get('order'), 'created_at.desc.nullslast,id.asc');
+          const offset = Number(url.searchParams.get('offset'));
+          const limit = Number(url.searchParams.get('limit'));
+          assert.equal(limit, 100);
+          bookingOffsets.push({ account: user.id, offset });
+          const hold = heldBookingRead;
+          if (hold && hold.account === user.id && !hold.requested) {
+            hold.requested = true;
+            await hold.promise;
+          }
+          if (!response.destroyed) return json(response, rows.slice(offset, offset + limit));
+          return;
+        }
         assert.equal(request.method, 'HEAD');
         assert.equal(url.searchParams.get(party), `eq.${user.id}`);
         const filter = url.searchParams.get('status') ?? 'all';
@@ -170,6 +206,63 @@ async function simulateAuth(request, response, next) {
           profileActivityFixture ? profileActivityFixture[role][filter] : 0);
         return;
       }
+      case '/rest/v1/rpc/create_booking': {
+        assert.equal(role, 'buyer');
+        const input = await readJson(request);
+        assert.deepEqual(Object.keys(input).sort(), ['p_comment', 'p_dish_id', 'p_pickup_at', 'p_portions', 'p_request_id']);
+        assert.match(input.p_request_id, /^[a-f0-9-]{36}$/);
+        assert.ok(Date.parse(input.p_pickup_at) > Date.now());
+        const hold = heldBookingWrite;
+        if (hold && hold.account === user.id && !hold.requested) {
+          hold.requested = true;
+          await hold.promise;
+        }
+        bookingWrites.push({ user: user.id, input });
+        const id = `booking-${user.id}-${input.p_request_id}`;
+        const existing = bookingRows.get(id);
+        if (existing) return json(response, existing);
+        const dish = catalogRows.find(row => row.id === input.p_dish_id && !row.deleted_at && row.status === 'published');
+        if (!dish) return json(response, { code: '23514', message: 'Dish is unavailable for booking' }, 400);
+        if (dish.portions_available < input.p_portions) return json(response, { code: '23514', message: 'Not enough portions are available' }, 400);
+        dish.portions_available -= input.p_portions;
+        const row = makeBookingRow(id, dish, identity, {
+          request_id: input.p_request_id, portions: input.p_portions, total_price: Number((dish.price * input.p_portions).toFixed(2)),
+          pickup_at: input.p_pickup_at, seller_comment: input.p_comment,
+        });
+        bookingRows.set(row.id, row);
+        if (loseBookingReply) {
+          loseBookingReply = false;
+          // A gateway loses the RPC response after commit. A TCP reset can be replayed by Chrome itself.
+          return json(response, { message: 'Synthetic upstream response loss after commit' }, 502);
+        }
+        return json(response, row);
+      }
+      case '/rest/v1/rpc/cancel_booking':
+      case '/rest/v1/rpc/mark_booking_received': {
+        const cancel = url.pathname.endsWith('cancel_booking');
+        assert.equal(role, cancel ? 'buyer' : 'cook');
+        const input = await readJson(request);
+        assert.deepEqual(Object.keys(input), ['p_booking_id']);
+        const row = bookingRows.get(input.p_booking_id);
+        assert.equal(row?.[cancel ? 'buyer_id' : 'seller_id'], user.id);
+        const status = cancel ? 'cancelled' : 'received';
+        if (row.status === status) return json(response, row);
+        if (row.status !== 'active') return json(response, { code: '23514', message: 'A completed or cancelled booking cannot change status' }, 400);
+        const dish = catalogRows.find(dish => dish.id === row.dish_id);
+        if (!cancel && Date.now() >= Math.min(Date.parse(dish.expires_at), Date.parse(row.dish_expires_at))) {
+          return json(response, { code: '23514', message: 'Receipt cannot be first recorded after the verified expiration deadline or without one' }, 400);
+        }
+        if (cancel) dish.portions_available += row.portions;
+        row.status = status;
+        row[cancel ? 'cancelled_at' : 'received_at'] = new Date().toISOString();
+        return json(response, row);
+      }
+      case '/rest/v1/dish_photos': {
+        assert.equal(request.method, 'GET');
+        const dish = catalogRows.find(row => `eq.${row.id}` === url.searchParams.get('dish_id') && !row.deleted_at
+          && (isCatalogDish(row) || (role === 'cook' && row.owner_id === user.id)));
+        return json(response, dish?.dish_photos.filter(photo => `eq.${photo.id}` === url.searchParams.get('id')) ?? []);
+      }
       case '/rest/v1/reviews': {
         assert.notEqual(role, 'moderator');
         const party = role === 'cook' ? 'seller_id' : 'buyer_id';
@@ -181,7 +274,7 @@ async function simulateAuth(request, response, next) {
         assert.equal(request.method, 'GET');
         const offset = Number(url.searchParams.get('offset'));
         const limit = Number(url.searchParams.get('limit'));
-        assert.equal(limit, offset === 0 ? 7 : 51);
+        assert.ok(limit === 100 || limit === (offset === 0 ? 7 : 51));
         assert.equal(url.searchParams.get('order'), 'created_at.desc.nullslast,id.asc');
         if (role === 'cook') assert.equal(url.searchParams.get('hidden_at'), 'is.null');
         if (profileActivityFixture) profileReviewReads.push({ role, offset });
@@ -456,7 +549,7 @@ try {
     food_sharing_registered_users_v1: JSON.stringify([{ id: 'local-id', password }]) };
   await evaluate(`Object.entries(${JSON.stringify(original)}).forEach(([key,value]) => localStorage.setItem(key,value))`);
   await type({ 'login-email': 'cook@example.test', 'login-password': password }, 2);
-  await visible('Розділ ще не підключено', '/orders');
+  await visible('Заявку не знайдено', '/orders');
   assert.equal(loginRequests, 1);
 
   const restoring = holdProfile('cook');
@@ -695,7 +788,7 @@ try {
   await navigate('/dishes/fixture-archived');
   await visible('Страву не знайдено', '/dishes/fixture-archived');
   await navigate('/dishes/fixture-near');
-  await visible('Бронювання ще не підключено', '/dishes/fixture-near');
+  await visible('Забронювати страву', '/dishes/fixture-near');
   await waitFor(() => evaluate(`Boolean(document.querySelector('img[alt$="фото 1"][src^="blob:"]')?.naturalWidth)`), 'authorized Blob photo');
   await evaluate(`(() => {
     const revoke = URL.revokeObjectURL.bind(URL);
@@ -726,7 +819,7 @@ try {
   await waitFor(() => delayedPhoto.requested, 'delayed Storage request starts');
   await changeAccount('moderator');
   pending.resolve();
-  await visible('Бронювання ще не підключено', '/dishes/fixture-near');
+  await visible('Забронювати страву', '/dishes/fixture-near');
   await navigate('/dishes/fixture-draft');
   await visible('Страву не знайдено', '/dishes/fixture-draft');
 
@@ -885,6 +978,8 @@ try {
   await visible('На модерації', '/my-dishes');
   assert.deepEqual(cookWrites.slice(-2).map(write => write.action), ['save', 'submit']);
   assert.equal(stored.portions_available, 4);
+  await waitFor(() => evaluate(`[...document.querySelectorAll('main button:enabled')].some(button => button.innerText.trim() === 'Архівувати')`),
+    'archive action available after the cook list loads');
   await evaluate(`window.confirm = () => true`);
   await click('Архівувати');
   await visible('Оголошення архівовано.', '/my-dishes');
@@ -1030,11 +1125,166 @@ try {
   await visible('Вхід до облікового запису', '/login');
   assert.deepEqual(await localData(), original);
   console.log('PASS — profile layout, exact counts, 119-review pagination with retry, collapse and retained history, buyer/cook privacy, reload and logout.');
+
+  profileActivityFixture = undefined;
+  const bookingDish = dishRow('bookable-fixture', 'Обід для бронювання', { portions_available: 4, price: 0.1 });
+  bookingDish.dish_photos = [{ ...near.dish_photos[0], dish_id: bookingDish.id }];
+  const finalPortion = dishRow('last-portion-fixture', 'Остання порція', { portions_available: 1 });
+  const receivedDish = dishRow('received-fixture', 'Страва для видачі');
+  const expiredDish = dishRow('past-fixture', 'Прострочена страва', { expires_at: new Date(0).toISOString() });
+  catalogRows = [bookingDish, finalPortion, receivedDish, expiredDish];
+  await navigate('/dishes/bookable-fixture/book');
+  await visible('Вхід до облікового запису', '/login');
+  await type({ 'login-email': 'buyer@example.test', 'login-password': password });
+  await visible('Бронювання страви', '/dishes/bookable-fixture/book');
+  await visible('Публічний Кухар', '/dishes/bookable-fixture/book');
+  await navigate('/my-bookings');
+  await visible('Бронювань поки немає', '/my-bookings');
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 812, deviceScaleFactor: 1, mobile: true });
+  await evaluate(`document.querySelector('button[aria-label="Відкрити меню"]').click()`);
+  assert.equal(await evaluate(`Boolean([...document.querySelectorAll('header a[href="/my-bookings"]')].find(link => link.offsetWidth > 0))`), true);
+  await navigate('/dishes/bookable-fixture');
+  await visible('Забронювати страву', '/dishes/bookable-fixture');
+  await evaluate(`document.querySelector('main a[href$="/book"]').click()`);
+  await visible('Бронювання страви', '/dishes/bookable-fixture/book');
+  assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await evaluate(`document.querySelector('button[aria-label="Збільшити кількість порцій"]').click()`);
+  await evaluate(`document.querySelector('button[aria-label="Збільшити кількість порцій"]').click()`);
+  await visible('0.3 грн', '/dishes/bookable-fixture/book');
+  await type({ 'seller-comment': 'Синтетичний коментар до заявки' }, 0);
+  await evaluate(`document.querySelector('#confirm-ingredients').click()`);
+  loseBookingReply = true;
+  await evaluate(`for (let i = 0; i < 2; i++) document.querySelector('button[type="submit"]').click()`);
+  await visible('Повторити бронювання', '/dishes/bookable-fixture/book');
+  assert.equal(bookingWrites.length, 1);
+  assert.equal(await evaluate(`document.querySelector('#seller-comment').matches(':disabled')`), true);
+  await click('Повторити бронювання');
+  await visible('успішно заброньовано!', '/my-bookings');
+  assert.equal(bookingWrites.length, 2);
+  assert.deepEqual(bookingWrites[1], bookingWrites[0]);
+  assert.equal(bookingWrites[0].input.p_comment, 'Синтетичний коментар до заявки');
+  assert.equal(bookingRows.size, 1);
+  assert.equal(bookingDish.portions_available, 1);
+  const [created] = bookingRows.values();
+  await waitFor(() => evaluate(`Boolean(document.querySelector('main article img[src^="blob:"]')?.naturalWidth)`), 'booking cover from the private bucket');
+  const bookingCover = await evaluate(`(() => {
+    const revoke = URL.revokeObjectURL.bind(URL);
+    window.revokedBookingUrls = [];
+    URL.revokeObjectURL = url => { window.revokedBookingUrls.push(url); revoke(url); };
+    return document.querySelector('main article img').src;
+  })()`);
+  await changeAccount('buyer-alt');
+  await visible('Бронювань поки немає', '/my-bookings');
+  await waitFor(() => evaluate(`window.revokedBookingUrls.includes(${JSON.stringify(bookingCover)})`), 'booking cover revoked when switching account');
+  assert.equal(await evaluate(`document.body.innerText.includes('успішно заброньовано!')`), false);
+  const details = `/my-bookings?bookingId=${encodeURIComponent(created.id)}`;
+  await navigate(details);
+  await visible('Заявку не знайдено', '/my-bookings');
+  await changeAccount('buyer');
+  await visible(created.reference, '/my-bookings');
+  bookingDish.deleted_at = new Date().toISOString();
+  await navigate(details);
+  await visible(created.reference, '/my-bookings');
+  await visible(bookingDish.title, '/my-bookings');
+  assert.equal(await evaluate(`Boolean(document.querySelector('main article img'))`), false);
+  await click('Скасувати');
+  await visible('Порції повернуто', '/my-bookings');
+  assert.equal(bookingDish.portions_available, 4);
+  assert.equal(created.status, 'cancelled');
+  const rpc = (identity, name, input) => fetch(`${origin}/rest/v1/rpc/${name}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${identity.session.access_token}` }, body: JSON.stringify(input),
+  });
+  const repeatCancel = await rpc(identities.get('buyer'), 'cancel_booking', { p_booking_id: created.id });
+  assert.equal(repeatCancel.status, 200);
+  await repeatCancel.json();
+  assert.equal(bookingDish.portions_available, 4);
+
+  await navigate('/dishes/last-portion-fixture/book');
+  await visible('Доступно 1 порцій', '/dishes/last-portion-fixture/book');
+  const deferredBookingWrite = Promise.withResolvers();
+  heldBookingWrite = { ...deferredBookingWrite, account: created.buyer_id, requested: false, release: deferredBookingWrite.resolve };
+  await evaluate(`document.querySelector('#confirm-ingredients').click(); document.querySelector('button[type="submit"]').click()`);
+  await waitFor(() => heldBookingWrite.requested, 'first booking request is in flight');
+  const concurrent = await rpc(identities.get('buyer-alt'), 'create_booking', {
+    p_dish_id: finalPortion.id, p_portions: 1, p_request_id: crypto.randomUUID(),
+    p_pickup_at: new Date(Date.now() + 600_000).toISOString(), p_comment: null,
+  });
+  assert.equal(concurrent.status, 200);
+  await concurrent.json();
+  heldBookingWrite.release();
+  await visible('Доступних порцій недостатньо', '/dishes/last-portion-fixture/book');
+  assert.equal(finalPortion.portions_available, 0);
+  assert.equal([...bookingRows.values()].filter(row => row.dish_id === finalPortion.id).length, 1);
+  await navigate('/dishes/past-fixture/book');
+  await visible('Страву не знайдено', '/dishes/past-fixture/book');
+
+  const readyToReceive = makeBookingRow('handoff-fixture', receivedDish, identities.get('buyer'));
+  const tooLate = makeBookingRow('late-handoff-fixture', expiredDish, identities.get('buyer'));
+  bookingRows.set(readyToReceive.id, readyToReceive);
+  bookingRows.set(tooLate.id, tooLate);
+  await changeAccount('cook');
+  await navigate(`/orders?bookingId=${readyToReceive.id}`);
+  await visible('Деталі заявки', '/orders');
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 812, deviceScaleFactor: 1, mobile: true });
+  await evaluate(`document.querySelector('button[aria-label="Відкрити меню"]').click()`);
+  assert.equal(await evaluate(`Boolean([...document.querySelectorAll('header a[href="/orders"]')].find(link => link.offsetWidth > 0))`), true);
+  assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await click('Підтвердити видачу');
+  await visible('Видачу страви підтверджено.', '/orders');
+  assert.equal(readyToReceive.status, 'received');
+  assert.equal(readyToReceive.handed_off_at, null);
+  await changeAccount('cook-alt');
+  await visible('Заявку не знайдено', '/orders');
+  await changeAccount('cook');
+  await navigate(`/orders?bookingId=${tooLate.id}`);
+  await visible('Деталі заявки', '/orders');
+  await click('Підтвердити видачу');
+  await visible('лише до спливу підтвердженого терміну придатності', '/orders');
+  assert.equal(tooLate.status, 'active');
+  await navigate('/dishes/bookable-fixture/book');
+  await visible('Доступ обмежено', '/dishes/bookable-fixture/book');
+
+  const historyBuyer = identities.get('buyer');
+  const pastHistory = Array.from({ length: 101 }, (_, i) => makeBookingRow(`past-${i}`, receivedDish, historyBuyer, { status: 'cancelled' }));
+  for (const row of pastHistory) bookingRows.set(row.id, row);
+  await changeAccount('buyer');
+  bookingOffsets.length = 0;
+  await navigate('/my-bookings');
+  await visible('Історія бронювань', '/my-bookings');
+  assert.deepEqual(bookingOffsets.filter(read => read.account === historyBuyer.user.id).map(read => read.offset), [0, 100]);
+  await click('Скасовані (102)');
+  await visible('FS-past-100', '/my-bookings');
+  const deferredBookingRead = Promise.withResolvers();
+  heldBookingRead = { ...deferredBookingRead, account: historyBuyer.user.id, requested: false, release: deferredBookingRead.resolve };
+  await navigate('/my-bookings');
+  await waitFor(() => heldBookingRead.requested, 'old account booking history in flight');
+  await changeAccount('buyer-alt');
+  heldBookingRead.release();
+  await visible(finalPortion.title, '/my-bookings');
+  assert.equal(await evaluate(`document.body.innerText.includes('FS-past-100')`), false);
+
+  await navigate(`/dishes/${receivedDish.id}/book`);
+  await visible('Бронювання страви', `/dishes/${receivedDish.id}/book`);
+  const lateWrite = Promise.withResolvers();
+  heldBookingWrite = { ...lateWrite, account: identities.get('buyer-alt').user.id, requested: false, release: lateWrite.resolve };
+  await evaluate(`document.querySelector('#confirm-ingredients').click(); document.querySelector('button[type="submit"]').click()`);
+  await waitFor(() => heldBookingWrite.requested, 'old account booking mutation in flight');
+  await changeAccount('buyer');
+  await waitFor(() => evaluate(`Boolean(document.querySelector('#confirm-ingredients:not(:checked)'))`), 'a fresh form for the new buyer');
+  heldBookingWrite.release();
+  await visible('Бронювання страви', `/dishes/${receivedDish.id}/book`);
+  assert.equal(await evaluate(`document.body.innerText.includes('успішно заброньовано!')`), false);
+  assert.deepEqual(await localData(), original);
+  console.log('PASS — booking routes and mobile form, guest/cook access, lost response and stable UUID, concurrent last portion, cancel and receipt RPCs, full history and archive, account switch and Blob cleanup.');
 } finally {
   for (const hold of heldProfiles.values()) hold.release();
   heldProfileWrite?.release();
   heldProfileActivity?.release();
   heldReviewPage?.release();
+  heldBookingRead?.release();
+  heldBookingWrite?.release();
   socket?.close();
   browser?.kill();
   await app.close();

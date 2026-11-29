@@ -23,9 +23,9 @@ export const CatalogPage: React.FC = () => {
     now={now} canCreate={user?.role === 'cook'} />;
 };
 
-export function CatalogView({ dishes, sellerRatings, now, canCreate = false, readOnly = false, renderPhoto, resultsStatus, hideResults }: {
+export function CatalogView({ dishes, sellerRatings, now, canCreate = false, readOnly = false, canBook = !readOnly, renderPhoto, resultsStatus, hideResults }: {
   dishes: Dish[]; sellerRatings: ReadonlyMap<string, RatingSummary>; now: number; canCreate?: boolean;
-  readOnly?: boolean; renderPhoto?: (dish: Dish) => ReactNode; resultsStatus?: ReactNode; hideResults?: boolean;
+  readOnly?: boolean; canBook?: boolean; renderPhoto?: (dish: Dish) => ReactNode; resultsStatus?: ReactNode; hideResults?: boolean;
 }) {
   const [filters, setFilters] = useState(emptyFilters);
   const [radius, setRadius] = useState<RadiusKm>(null);
@@ -56,7 +56,7 @@ export function CatalogView({ dishes, sellerRatings, now, canCreate = false, rea
       <span className="text-xs text-brand-700 dark:text-brand-400">{visible.length} пропозицій</span></div>
     {visible.length ? <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">{visible.map(dish =>
       <DishCard key={dish.id} dish={dish} distance={distanceToDish(origin, dish)} sellerRating={sellerRatings.get(dish.ownerId)}
-        sellerRatingUnavailable={readOnly && !sellerRatings.has(dish.ownerId)} photo={renderPhoto?.(dish)} readOnly={readOnly}/>)}</div>
+        sellerRatingUnavailable={readOnly && !sellerRatings.has(dish.ownerId)} photo={renderPhoto?.(dish)} readOnly={!canBook}/>)}</div>
       : !needsLocation && <div className="panel py-12 text-center">
         <p role="status" className="font-semibold">За заданими фільтрами страв не знайдено</p>
         <p className="mt-2 text-sm">{filters.query.trim() ? 'Спробуйте іншу назву страви або інгредієнт.' : 'Спробуйте змінити фільтри.'}</p>

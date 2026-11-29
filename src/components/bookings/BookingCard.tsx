@@ -18,11 +18,11 @@ const statuses = {
   cancelled: { buyer: 'Скасоване', seller: 'Скасовано', className: 'border-red-500 text-red-600 dark:text-red-300' },
 };
 
-function BookingDates({ booking, seller }: { booking: Booking; seller: boolean }) {
+function BookingDates({ booking, seller, server }: { booking: Booking; seller: boolean; server: boolean }) {
   const created = parseBookingTimestamp(booking.createdAt);
   const received = !seller && booking.status === 'received' ? parseBookingTimestamp(booking.receivedAt) : null;
   const pickup = received ?? parseBookingTimestamp(booking.pickupAt);
-  const pickupLabel = received !== null ? 'Отримано' : booking.status === 'cancelled' ? 'Було заплановано'
+  const pickupLabel = received !== null ? (server ? 'Отримання підтверджено' : 'Отримано') : booking.status === 'cancelled' ? 'Було заплановано'
     : seller || booking.status === 'received' ? 'Заплановане отримання' : 'Отримання';
 
   return <>
@@ -38,8 +38,8 @@ function BookingDates({ booking, seller }: { booking: Booking; seller: boolean }
   </>;
 }
 
-export function BookingCard({ booking, variant, actions, cardRef, selected = false, highlighted = false }: {
-  booking: Booking; variant: 'buyer' | 'seller'; actions: ReactNode; cardRef?: Ref<HTMLElement>; selected?: boolean; highlighted?: boolean;
+export function BookingCard({ booking, variant, actions, cardRef, selected = false, highlighted = false, cover, server = false }: {
+  booking: Booking; variant: 'buyer' | 'seller'; actions: ReactNode; cardRef?: Ref<HTMLElement>; selected?: boolean; highlighted?: boolean; cover?: ReactNode; server?: boolean;
 }) {
   const reference = bookingReference(booking);
   const status = statuses[booking.status];
@@ -54,8 +54,8 @@ export function BookingCard({ booking, variant, actions, cardRef, selected = fal
     </div>
     <div className="grid grid-cols-[84px_minmax(0,1fr)] items-start gap-3 sm:grid-cols-[108px_minmax(0,1fr)_auto] sm:gap-4">
       <Link to={dishLink} aria-label={booking.dishTitle}>
-        {booking.dishImageUrl ? <img src={booking.dishImageUrl} alt={booking.dishTitle} className="h-24 w-[84px] rounded-xl bg-white object-cover sm:h-28 sm:w-[108px]"/>
-          : <span className="block h-24 w-[84px] rounded-xl bg-slate-100 dark:bg-slate-800 sm:h-28 sm:w-[108px]" aria-hidden="true"/>}
+        {cover ?? (booking.dishImageUrl ? <img src={booking.dishImageUrl} alt={booking.dishTitle} className="h-24 w-[84px] rounded-xl bg-white object-cover sm:h-28 sm:w-[108px]"/>
+          : <span className="block h-24 w-[84px] rounded-xl bg-slate-100 dark:bg-slate-800 sm:h-28 sm:w-[108px]" aria-hidden="true"/>)}
       </Link>
       <div className="min-w-0 space-y-1">
         <Link to={dishLink} className="block break-words font-bold hover:underline">{booking.dishTitle}</Link>
@@ -65,7 +65,7 @@ export function BookingCard({ booking, variant, actions, cardRef, selected = fal
           <p className="page-subtitle flex items-start gap-1 text-xs"><ChefHat size={13} className="shrink-0" aria-hidden="true"/><span className="min-w-0 break-words">{booking.sellerName} — домашня кухня</span></p>
           <p className="page-subtitle flex items-start gap-1 text-xs"><MapPin size={13} className="shrink-0" aria-hidden="true"/><span className="min-w-0 break-words">{formatPickupAddress(booking.dishId, booking.location, booking.pickupAddress)}</span></p>
         </>}
-        <BookingDates booking={booking} seller={seller}/>
+        <BookingDates booking={booking} seller={seller} server={server}/>
         <p className="text-xs">{booking.portions} {booking.portions === 1 ? 'порція' : 'порції'}</p>
       </div>
       <div className="col-span-2 flex items-baseline justify-between gap-2 border-t border-brand-700/15 pt-2 text-sm sm:col-span-1 sm:flex-col sm:items-end sm:justify-center sm:border-t-0 sm:pt-0">
