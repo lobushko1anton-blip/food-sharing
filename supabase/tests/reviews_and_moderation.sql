@@ -1,5 +1,5 @@
 begin;
-select '1..45';
+select '1..49';
 
 create function pg_temp.assert_reviews(number integer, passed boolean, description text)
 returns text language sql as $$
@@ -38,11 +38,14 @@ select 'reviews-sql-' || fixture.label, 'FS-D-77903' || fixture.code,
   case when fixture.label = 'draft' then :'unrated_cook'::uuid else :'cook'::uuid end,
   'Soup', 'Fresh', 'Soup', array['potato'], 10, 8, 'Pickup', 50, 36, fixture.status, now() + interval '2 days'
 from (values ('main', 1, 'published'), ('past', 2, 'published'), ('empty', 3, 'published'), ('review-failure', 4, 'published'),
-  ('pending', 5, 'pending'), ('draft', 6, 'draft'), ('moderation-failure', 7, 'pending')) as fixture(label, code, status);
+  ('pending', 5, 'pending'), ('draft', 6, 'draft'), ('moderation-failure', 7, 'pending'),
+  ('own-pending', 8, 'pending')) as fixture(label, code, status);
 
 insert into public.dish_photos (id, dish_id, position, storage_path, uploaded_at)
 values ('eb3f50ba-b2dc-4452-a819-9073fadca190', 'reviews-sql-pending', 0,
-  :'cook' || '/eb3f50ba-b2dc-4452-a819-9073fadca190', now());
+  :'cook' || '/eb3f50ba-b2dc-4452-a819-9073fadca190', now()),
+  ('eb3f50ba-b2dc-4452-a819-9073fadca191', 'reviews-sql-own-pending', 0,
+    :'cook' || '/eb3f50ba-b2dc-4452-a819-9073fadca191', now());
 
 insert into public.bookings (id, reference, dish_id, buyer_id, seller_id, dish_title, buyer_name, seller_name,
   location, portions, unit_price, is_free, status)
@@ -307,5 +310,35 @@ select pg_temp.assert_reviews(45, (
   and not has_function_privilege('anon', 'public.write_dish(text,text,jsonb,text)', 'EXECUTE')
   and not has_function_privilege('service_role', 'public.get_seller_ratings(uuid[])', 'EXECUTE'),
   'Definer functions pin search_path and RPC grants are restricted to their intended roles');
+
+-- Emulate a trusted promotion while the cook still owns a pending listing.
+update private.user_roles set role = 'moderator' where user_id = :'cook';
+set local role authenticated;
+select set_config('request.jwt.claims', json_build_object('sub', :'cook', 'role', 'authenticated')::text, true) as claims \gset
+select jsonb_build_object('submission_id', moderation_submission_id, 'request_id', gen_random_uuid()) as own_decision
+from public.dishes where id = 'reviews-sql-own-pending' \gset
+select pg_temp.assert_reviews(46, public.get_my_role() = 'moderator' and pg_temp.review_sqlstate(format(
+  'select public.write_dish(%L, %L, %L)', 'approve', 'reviews-sql-own-pending', :'own_decision'
+)) = '42501', 'A promoted owner cannot approve their pending listing');
+select pg_temp.assert_reviews(47, pg_temp.review_sqlstate(format(
+  'select public.write_dish(%L, %L, %L, %L)', 'reject', 'reviews-sql-own-pending', :'own_decision', 'Self rejection'
+)) = '42501'
+  and (select status = 'pending' and moderation_reason is null from public.dishes where id = 'reviews-sql-own-pending')
+  and not exists (select from public.moderation_decisions where dish_id = 'reviews-sql-own-pending')
+  and not exists (select from public.notifications where dish_id = 'reviews-sql-own-pending'),
+  'Self rejection also fails without changing status, journal or notifications');
+
+select set_config('request.jwt.claims', json_build_object('sub', :'moderator', 'role', 'authenticated')::text, true) as claims \gset
+select (public.write_dish('approve', 'reviews-sql-own-pending', :'own_decision')).status as independent_status \gset
+select pg_temp.assert_reviews(48, :'independent_status' = 'published'
+  and (public.write_dish('approve', 'reviews-sql-own-pending', :'own_decision')).status = 'published',
+  'An independent moderator can approve the same submission and replay the decision');
+reset role;
+select pg_temp.assert_reviews(49,
+  (select count(*) = 1 and bool_and(moderator_id = :'moderator' and decision = 'approved')
+    from public.moderation_decisions where dish_id = 'reviews-sql-own-pending')
+  and (select count(*) = 1 and bool_and(recipient_id = :'cook' and kind = 'dish_approved')
+    from public.notifications where dish_id = 'reviews-sql-own-pending'),
+  'Independent approval records one decision and one owner notification');
 
 rollback;

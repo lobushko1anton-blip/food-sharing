@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from 'vite';
-import react from '@vitejs/plugin-react';
 
 const chrome = process.env.FOOD_SHARING_CHROME ?? (process.platform === 'win32'
   ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : 'google-chrome');
@@ -112,10 +111,10 @@ function dishRow(id, title, properties = {}) {
 const isCatalogDish = row => row.status === 'published' && !row.deleted_at
   && row.portions_available > 0 && Date.parse(row.expires_at) > Date.now();
 const moderationVisible = row => !row.deleted_at && row.status !== 'draft';
+process.env.VITE_DATA_MODE = 'supabase';
 const app = await createServer({
-  configFile: false,
   envFile: false,
-  plugins: [react(), {
+  plugins: [{
     name: 'auth-loopback-fixtures',
     configureServer(server) { server.middlewares.use(simulateAuth); },
     transformIndexHtml() {

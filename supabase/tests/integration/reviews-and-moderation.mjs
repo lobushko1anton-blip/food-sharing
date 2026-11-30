@@ -333,6 +333,33 @@ try {
     assert.deepEqual(await values(guest.from('catalog_dishes').select('id').eq('id', pendingDish)), []);
     assert.equal((await values(moderator.from('moderation_decisions').select('id').eq('dish_id', pendingDish))).length, 2);
   });
+
+  await check('An owner promoted to moderator cannot approve or reject their own listing', async () => {
+    const ownDish = seedDish('own-pending', cookAuth.id, 'pending');
+    const ownPhoto = randomUUID();
+    sql('insert into public.dish_photos (id, dish_id, position, storage_path, uploaded_at) values ('
+      + "'" + ownPhoto + "', '" + ownDish + "', 0, '" + cookAuth.id + '/' + ownPhoto + "', now());");
+    sql("update private.user_roles set role = 'moderator' where user_id = '" + cookAuth.id
+      + "' and user_id in (" + fixtureUsers + ');');
+    assert.equal(await values(cook.rpc('get_my_role')), 'moderator');
+    const [submission] = await values(cook.from('dishes').select('moderation_submission_id').eq('id', ownDish));
+    const approval = decisionArgs('approve', ownDish, submission.moderation_submission_id);
+    const rejection = decisionArgs('reject', ownDish, submission.moderation_submission_id, 'Self rejection');
+    for (const input of [approval, rejection]) {
+      assertCode(await cook.rpc('write_dish', input), '42501');
+    }
+    assert.deepEqual(await values(cook.from('dishes').select('status,moderation_reason').eq('id', ownDish)),
+      [{ status: 'pending', moderation_reason: null }]);
+    assert.deepEqual(await values(moderator.from('moderation_decisions').select('id').eq('dish_id', ownDish)), []);
+    assert.deepEqual(await values(cook.from('notifications').select('id').eq('dish_id', ownDish)), []);
+
+    assert.equal((await row(moderator, 'write_dish', approval)).status, 'published');
+    assert.equal((await row(moderator, 'write_dish', approval)).status, 'published');
+    const decisions = await values(moderator.from('moderation_decisions').select('id,moderator_id').eq('dish_id', ownDish));
+    assert.deepEqual(decisions.map(decision => decision.moderator_id), [moderatorAuth.id]);
+    assert.deepEqual(await values(cook.from('notifications').select('kind,event_key').eq('dish_id', ownDish)),
+      [{ kind: 'dish_approved', event_key: 'moderation:' + decisions[0].id }]);
+  });
 } finally {
   sql('begin; ' + deleteMessagingFixtures(fixtureDishes)
     + ' delete from public.bookings where dish_id in (' + fixtureDishes + ');'
